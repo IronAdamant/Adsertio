@@ -29,6 +29,12 @@ Same claim format. Set-up, stores that moved, hand-backs and predictions.
   adsertio_claim creates it", `empty`, or a claim count and how many have no
   evidence yet). Exit 0 whatever the answer. It reads claim files, not the
   evidence.
+- Freshness: a pass that names a commit that is HEAD (or a Chisel tested
+  tree that is HEAD's tree, or differs only in tool state) is fresh whenever
+  it ran, and the detail says "ran before the claim". Before, the
+  older-than-the-claim rule came first, so a hand-back (run, then claim)
+  was always `stale`. A pass with no commit or tree keeps the time rule, and a
+  pass on another commit is still `stale`. A failure is unchanged.
 - `tools/list` marks `adsertio_view`, `adsertio_ls` and `adsertio_guide` with
   `readOnlyHint`. Hints that name a tool honour `MEM_HARNESS_TOOL_PREFIX`.
   No tool takes `project_root`: the project is the working directory.

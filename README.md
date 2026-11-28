@@ -174,7 +174,7 @@ A `probatio mutate diff` run is always `inconclusive`. Probatio does not write d
 
 ### When a pass does not count
 
-A pass recorded **before** the claim was written does not verify it, and neither does a pass recorded against a commit that is not the current `HEAD`. Either one shows as `stale`, and the claim stays unverified. A failure always refutes, however old it is. So the normal order is: write the claim, produce the evidence, then view.
+A pass recorded **before** the claim was written does not verify it, and neither does a pass recorded against a commit that is not the current `HEAD`. Either one shows as `stale`, and the claim stays unverified. A failure always refutes, however old it is. **Exception, since 1.6.0:** a pass that names a commit (or, for Chisel, a tested tree) that is `HEAD`'s still counts when it ran before the claim, because it tested exactly the code the project has now. The detail says "ran before the claim". So both orders work: run first and claim after (a hand-back: "suite X passed on commit Y"), or claim first and test later. A pass with no commit and no tree that is older than the claim stays `stale`, and so does a pass on a commit that is not `HEAD`.
 
 One exception: Probatio records no time or commit, so a Probatio pass is never stale. An old run can still verify a new claim, and the detail says `no timestamp`.
 
@@ -193,7 +193,7 @@ When a Chisel or Trammel pass is stale because its commit is not `HEAD`, the det
 | `pass` | The evidence says the claim holds. |
 | `fail` | The evidence says it does not. |
 | `missing` | The file or record is not there yet, or a step has not been verified. |
-| `stale` | It passed, but before the claim, or on a different commit (and, for Chisel, on code that is not the committed code). |
+| `stale` | It passed, but before the claim (with no commit or tree matching `HEAD`), or on a different commit (and, for Chisel, on code that is not the committed code). |
 | `inconclusive` | Read fine, but neither a pass nor a fail (for example, a mutation run with no catch and no survivor, or a Relatum draft). |
 | `unreadable` | Adsertio could not safely read or understand it. |
 | `no_adapter` | Recognised, but deliberately not read (Chisel worktree overlays, and a pointer at one Chisel shard). |

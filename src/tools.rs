@@ -1001,7 +1001,7 @@ fn guide(_a: &Args) -> Result<Value, String> {
         (
             "stale_after_commit",
             Value::str(
-                "A Chisel or Trammel pass recorded before a commit is stale once HEAD moves, unless Chisel recorded the tested tree (Chisel 0.25.0 and later) and it is HEAD's tree: testing uncommitted work, then committing exactly that work, keeps the pass fresh. Otherwise rerun the tests at HEAD (for example chisel run -- <test command>), then view again.",
+                "A pass that names HEAD's commit (or, for Chisel, HEAD's tested tree) counts even if it ran before the claim, so run first and claim after works. A Chisel or Trammel pass recorded before a commit is stale once HEAD moves, unless Chisel recorded the tested tree (Chisel 0.25.0 and later) and it is HEAD's tree: testing uncommitted work, then committing exactly that work, keeps the pass fresh. Otherwise rerun the tests at HEAD (for example chisel run -- <test command>), then view again.",
             ),
         ),
         (
