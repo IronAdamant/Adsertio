@@ -202,7 +202,11 @@ SQLite reader. The live stores are JSON.
 **Freshness.** Applied only to a pointer that would otherwise `pass`:
 
 - A timestamp (`verification.at` or `recorded_at`) more than a second older
-  than the claim's `created` becomes `stale`, and the claim is unverified.
+  than the claim's `created` becomes `stale`, and the claim is unverified,
+  unless it names a commit that is HEAD, or a tested tree that is HEAD's tree (or
+  differs only in tool state): then it tested the code the project has now, it
+  stays a pass, and the detail says it ran before the claim. A pass with no
+  commit and no tree is judged by time alone.
 - A `commit` on the evidence (or, for Chisel, `test_passes` for that test)
   is compared with `git rev-parse HEAD`. Chisel writes an empty `commit` in
   `test_passes` when it could not read HEAD. That is no commit recorded, not
@@ -252,7 +256,7 @@ Per pointer, `read_evidence` returns a state:
 | `unreadable` | Outside the project, the wrong kind of file, over the size limit (below), not UTF-8, a symlink route out, SQLite, bad JSON, bad magic, damaged note frontmatter, or a selector the adapter rejects. |
 | `no_adapter` | Recognised, and not interpreted. Worktree overlays. Not proof. |
 | `inconclusive` | Read, and neither a pass nor a fail. A mutation timeout, a run with no kill and no survivor, an unchecked ledger, a Relatum draft. |
-| `stale` | Was a pass, and is older than the claim or tied to a commit that is not HEAD (unless Chisel's recorded tree shows it tested the committed code). |
+| `stale` | Was a pass, and is older than the claim (with no HEAD commit or tree) or tied to a commit that is not HEAD (unless Chisel's recorded tree shows it tested the committed code). |
 
 Per claim, `combine`:
 

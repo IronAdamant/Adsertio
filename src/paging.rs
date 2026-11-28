@@ -131,6 +131,8 @@ pub struct Hint<'a> {
     pub verdict: Option<&'a str>,
     pub states: Vec<&'a str>,
     pub compact: bool,
+    pub author: Option<&'a str>,
+    pub tag: Option<&'a str>,
 }
 
 fn hint(
@@ -145,7 +147,8 @@ fn hint(
     }
     if limit.is_none() && listed > 100 {
         return Some(format!(
-            "{listed} claims. Pass limit to page, then pass after as the next_after cursor. For example adsertio_view with {{\"limit\":100}}."
+            "{listed} claims. Pass limit to page, then pass after as the next_after cursor. For example {} with {{\"limit\":100}}.",
+            crate::tool::seen("adsertio_view")
         ));
     }
     None
@@ -155,6 +158,12 @@ fn call(args: &Hint<'_>, limit: usize, after: &str) -> String {
     let mut fields = Vec::new();
     if let Some(id) = args.id {
         fields.push(format!("\"id\":\"{}\"", json_escape(id)));
+    }
+    if let Some(author) = args.author {
+        fields.push(format!("\"author\":\"{}\"", json_escape(author)));
+    }
+    if let Some(tag) = args.tag {
+        fields.push(format!("\"tag\":\"{}\"", json_escape(tag)));
     }
     if let Some(verdict) = args.verdict {
         fields.push(format!("\"verdict\":\"{}\"", json_escape(verdict)));
@@ -172,7 +181,11 @@ fn call(args: &Hint<'_>, limit: usize, after: &str) -> String {
     }
     fields.push(format!("\"limit\":{limit}"));
     fields.push(format!("\"after\":\"{}\"", json_escape(after)));
-    format!("adsertio_view with {{{}}}", fields.join(","))
+    format!(
+        "{} with {{{}}}",
+        crate::tool::seen("adsertio_view"),
+        fields.join(",")
+    )
 }
 
 fn json_escape(text: &str) -> String {

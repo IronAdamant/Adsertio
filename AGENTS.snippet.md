@@ -4,7 +4,7 @@ This project uses Adsertio (`.adsertio/`). A claim is one line saying something
 is true, with pointers to proof that Trammel, Chisel or Probatio left on disk,
 or to a project rule Relatum keeps (`relatum:.swarmnotes#<note-id>`).
 
-- Record a claim with `adsertio_claim`. Point at evidence as `tool:path#selector`,
+- State a result so it can be checked, instead of being taken on your word: `adsertio_claim` (the first call creates the store). End a task with its results as claims tagged with your lane; a guess before its test is a claim tagged `prediction`. Point at evidence as `tool:path#selector`,
   for example `trammel:.trammel/store#plan-1/step-1` or
   `relatum:.swarmnotes#<note-id>` (the store folder, then `#`, then the note
   id; never the `.md` file). Do not paste results in.

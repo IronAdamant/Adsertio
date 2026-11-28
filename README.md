@@ -57,6 +57,30 @@ The binaries land in `target/release/`.
 
 ## A first claim
 
+There is nothing to set up: the first `adsertio_claim` creates `.adsertio/`
+(`adsertio init` does the same by hand). Until then `view` and `ls` say
+"no claims yet".
+
+### Stores outside the project
+
+Trammel and Chisel stores may live outside the project (Mem-Harness 0.5.0 and
+later puts them under `~/.mem-harness/projects/<id>/`). Write pointers as
+usual, `trammel:.trammel/store#...` and `chisel:.chisel/store#...`. When
+`TRAMMEL_DB_PATH` (a folder with `store`; a `.db` path means the `.trammel`
+folder beside it) or `CHISEL_STORAGE_DIR` (a folder with `store` and
+`shards/`) is set in Adsertio's environment, that store is read there.
+`adsertio doctor` shows where each was read.
+
+### Hand-backs and predictions
+
+End a task with its results as claims (see `adsertio guide`, `hand_back`),
+tagged with your lane, and have the reviewer call `adsertio view --tag lane`.
+Record a guess before its test as a claim tagged `prediction` with no
+evidence; attach the test later. `adsertio view --tag prediction --author me
+--score` gives "of N claims: verified, refuted, still open". `adsertio ready
+--json` prints one line of state for a host.
+
+
 ```sh
 cd your-project
 adsertio init                          # creates .adsertio/ here
@@ -150,7 +174,7 @@ A `probatio mutate diff` run is always `inconclusive`. Probatio does not write d
 
 ### When a pass does not count
 
-A pass recorded **before** the claim was written does not verify it, and neither does a pass recorded against a commit that is not the current `HEAD`. Either one shows as `stale`, and the claim stays unverified. A failure always refutes, however old it is. So the normal order is: write the claim, produce the evidence, then view.
+A pass recorded **before** the claim was written does not verify it, and neither does a pass recorded against a commit that is not the current `HEAD`. Either one shows as `stale`, and the claim stays unverified. A failure always refutes, however old it is. **Exception, since 1.6.0:** a pass that names a commit (or, for Chisel, a tested tree) that is `HEAD`'s still counts when it ran before the claim, because it tested exactly the code the project has now. The detail says "ran before the claim". So both orders work: run first and claim after (a hand-back: "suite X passed on commit Y"), or claim first and test later. A pass with no commit and no tree that is older than the claim stays `stale`, and so does a pass on a commit that is not `HEAD`.
 
 One exception: Probatio records no time or commit, so a Probatio pass is never stale. An old run can still verify a new claim, and the detail says `no timestamp`.
 
@@ -169,7 +193,7 @@ When a Chisel or Trammel pass is stale because its commit is not `HEAD`, the det
 | `pass` | The evidence says the claim holds. |
 | `fail` | The evidence says it does not. |
 | `missing` | The file or record is not there yet, or a step has not been verified. |
-| `stale` | It passed, but before the claim, or on a different commit (and, for Chisel, on code that is not the committed code). |
+| `stale` | It passed, but before the claim (with no commit or tree matching `HEAD`), or on a different commit (and, for Chisel, on code that is not the committed code). |
 | `inconclusive` | Read fine, but neither a pass nor a fail (for example, a mutation run with no catch and no survivor, or a Relatum draft). |
 | `unreadable` | Adsertio could not safely read or understand it. |
 | `no_adapter` | Recognised, but deliberately not read (Chisel worktree overlays, and a pointer at one Chisel shard). |

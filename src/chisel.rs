@@ -44,10 +44,15 @@ pub fn evaluate(project: &Path, pointer: &str) -> Evidence {
             "Chisel records test results in the root store, not in a shard, so a shard's own rows are not proof. Point at .chisel/store, which also reads every shard's test edges",
         );
     }
-    let index = match crate::cache::chisel(project, rel, || load_index(project, rel)) {
+    let at = crate::home::chisel(project, rel);
+    let index = match crate::cache::chisel(&at.root, &at.rel, || load_index(&at)) {
         Ok(index) => index,
-        Err(ReadError::Missing(text)) => return evidence(pointer, State::Missing, text),
-        Err(ReadError::Unreadable(text)) => return evidence(pointer, State::Unreadable, text),
+        Err(ReadError::Missing(text)) => {
+            return evidence(pointer, State::Missing, at.explain(text))
+        }
+        Err(ReadError::Unreadable(text)) => {
+            return evidence(pointer, State::Unreadable, at.explain(text))
+        }
     };
     let sel = match selector::chisel(selector.unwrap_or("")) {
         Ok(sel) => sel,
@@ -198,12 +203,14 @@ fn some(names: &[&str]) -> String {
     )
 }
 
-fn load_index(project: &Path, rel: &str) -> Result<crate::chisel_idx::Index, ReadError> {
+fn load_index(at: &crate::home::Located) -> Result<crate::chisel_idx::Index, ReadError> {
+    let (project, rel) = (at.root.as_path(), at.rel.as_str());
     let mut index = crate::chisel_idx::parse_file(project, rel)?;
-    if !is_root_store(project, rel) {
+    let moved = at.var.is_some();
+    if !moved && !is_root_store(project, rel) {
         return Ok(index);
     }
-    for rel_store in shard_stores(project)? {
+    for rel_store in shard_stores(project, moved)? {
         match crate::chisel_idx::parse_file(project, &rel_store) {
             Ok(part) => index.merge_shard(part),
             Err(ReadError::Missing(_)) => {}
@@ -213,8 +220,15 @@ fn load_index(project: &Path, rel: &str) -> Result<crate::chisel_idx::Index, Rea
     Ok(index)
 }
 
-fn shard_stores(project: &Path) -> Result<Vec<String>, ReadError> {
-    let root = project.join(".chisel").join("shards");
+/// The shard stores, as paths inside `project`. With `moved` the project is
+/// Chisel's own storage folder, so `shards/` sits directly in it.
+fn shard_stores(project: &Path, moved: bool) -> Result<Vec<String>, ReadError> {
+    let lead = if moved { "" } else { ".chisel/" };
+    let root = if moved {
+        project.join("shards")
+    } else {
+        project.join(".chisel").join("shards")
+    };
     match fs::symlink_metadata(&root) {
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
         Err(error) => {
@@ -269,7 +283,7 @@ fn shard_stores(project: &Path) -> Result<Vec<String>, ReadError> {
     }
     Ok(stores
         .into_iter()
-        .map(|name| format!(".chisel/shards/{name}/store"))
+        .map(|name| format!("{lead}shards/{name}/store"))
         .collect())
 }
 

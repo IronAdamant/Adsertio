@@ -22,6 +22,7 @@ USAGE
   adsertio ls [--limit N] [--offset N]
   adsertio guide
   adsertio check                      read every claim; fail on any damage
+  adsertio ready [--json]             one line: is the store usable (exit 0 either way)
   adsertio doctor [--fix]             diagnose the store, git and the evidence stores
   adsertio hook [--host claude|cursor|generic]    print a session-start hook to paste
   adsertio mcp                        start the stdio MCP server (same as adsertio-mcp)
@@ -64,6 +65,7 @@ pub fn run(args: &[String], as_mcp: bool) -> i32 {
                 .map(|s| Value::obj(vec![("store", Value::String(s.dir.display().to_string()))])),
         ),
         "check" => finish(crate::tools::store_check()),
+        "ready" => ready(&args[1..]),
         "hook" => match crate::hook::from_argv(&args[1..]) {
             Ok(text) => {
                 print!("{text}");
@@ -185,6 +187,74 @@ fn view(argv: &[String]) -> i32 {
         },
         (_, out) => finish(out),
     }
+}
+
+/// `ready [--json]`: one line saying whether the store is usable. Exit 0
+/// whatever the answer; 2 for a usage error. Reads claim files only, never
+/// the evidence, so it answers at once.
+fn ready(argv: &[String]) -> i32 {
+    let json = match argv {
+        [] => false,
+        [flag] if flag == "--json" => true,
+        _ => {
+            eprintln!("usage: adsertio ready [--json]");
+            return 2;
+        }
+    };
+    let (state, ok, summary) = match Store::open_if_any() {
+        Err(e) => ("damaged", false, e),
+        Ok(None) => (
+            "missing",
+            true,
+            "no store; the first adsertio_claim creates it".to_string(),
+        ),
+        Ok(Some(store)) => match crate::claim::load_all(&store) {
+            Err(e) => ("damaged", false, fsx_clip(&e)),
+            Ok(claims) if claims.is_empty() => ("empty", true, "no claims yet".to_string()),
+            Ok(claims) => {
+                let bare = claims.iter().filter(|c| c.evidence.is_empty()).count();
+                (
+                    "ready",
+                    true,
+                    format!(
+                        "{} claims, {bare} with no evidence yet (open); adsertio_view gives verdicts",
+                        claims.len()
+                    ),
+                )
+            }
+        },
+    };
+    let fix = if ok { None } else { Some("adsertio doctor") };
+    if json {
+        println!(
+            "{}",
+            Value::obj(vec![
+                ("tool", Value::str("adsertio")),
+                ("version", Value::str(VERSION)),
+                ("ready", Value::Bool(ok)),
+                ("state", Value::str(state)),
+                ("summary", Value::str(summary)),
+                (
+                    "fix",
+                    match fix {
+                        Some(f) => Value::str(f),
+                        None => Value::Null,
+                    }
+                ),
+            ])
+            .to_json()
+        );
+    } else {
+        println!("{summary}");
+        if let Some(f) = fix {
+            println!("fix: {f}");
+        }
+    }
+    0
+}
+
+fn fsx_clip(text: &str) -> String {
+    crate::fsx::clip(text, 150)
 }
 
 /// `doctor` prints its JSON report either way and exits 1 when a check failed.

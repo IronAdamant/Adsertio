@@ -366,7 +366,7 @@ fn docs_match_the_two_binaries_and_the_unpaged_list() {
 }
 
 #[test]
-fn jsonrpc_must_be_2_0_and_a_bare_folder_needs_init() {
+fn jsonrpc_must_be_2_0_and_a_bare_folder_is_set_up_by_the_first_claim() {
     let dir = project("jsonrpc");
     let missing = talk(&dir, b"{\"id\":1,\"method\":\"ping\"}\n");
     assert!(
@@ -386,10 +386,9 @@ fn jsonrpc_must_be_2_0_and_a_bare_folder_needs_init() {
         .env("ADSERTIO_DIR", &bare)
         .output()
         .unwrap();
-    assert!(!claimed.status.success());
-    let msg = String::from_utf8_lossy(&claimed.stderr);
-    assert!(msg.contains("run init"), "{msg}");
-    assert!(!bare.join("claims").exists());
+    // Since 1.6.0 the first claim sets the folder up, as init would.
+    assert!(claimed.status.success());
+    assert!(bare.join("claims/nope.md").is_file());
 }
 
 /// 1.3.1 folded the `adsertio_check` tool into `adsertio_doctor`; the

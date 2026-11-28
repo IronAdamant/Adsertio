@@ -21,6 +21,45 @@ pub struct Store {
 }
 
 impl Store {
+    /// `Ok(None)` when there is no store yet: nothing there, which is a fact,
+    /// not a fault. Any other trouble is an error.
+    pub fn open_if_any() -> Result<Option<Store>, String> {
+        if let Some(v) = std::env::var_os("ADSERTIO_DIR") {
+            let dir = PathBuf::from(v);
+            if fs::symlink_metadata(&dir).is_err() {
+                return Ok(None);
+            }
+            return Store::at(dir).map(Some);
+        }
+        let cwd =
+            std::env::current_dir().map_err(|e| format!("cannot read the working folder: {e}"))?;
+        let mut cur: &Path = &cwd;
+        loop {
+            let cand = cur.join(".adsertio");
+            if let Ok(m) = fs::symlink_metadata(&cand) {
+                if m.is_dir() {
+                    return Store::at(cand).map(Some);
+                }
+            }
+            match cur.parent() {
+                Some(p) => cur = p,
+                None => return Ok(None),
+            }
+        }
+    }
+
+    /// The store, made where `adsertio init` would make it when there is none.
+    /// The flag is true when this call made it.
+    pub fn open_or_init() -> Result<(Store, bool), String> {
+        let existing = Store::open_if_any()?;
+        let made = existing.as_ref().is_none_or(|s| !s.claims_dir().exists());
+        let store = match existing {
+            Some(s) => s,
+            None => Store::init()?,
+        };
+        Ok((store, made))
+    }
+
     pub fn open() -> Result<Store, String> {
         if let Some(v) = std::env::var_os("ADSERTIO_DIR") {
             return Store::at(PathBuf::from(v));
@@ -40,7 +79,7 @@ impl Store {
                 None => break,
             }
         }
-        Err("no .adsertio folder here or above. Run `adsertio init` in the project folder, or set ADSERTIO_DIR".to_string())
+        Err("no claims yet: there is no .adsertio folder here or above. The first adsertio_claim creates it (or run `adsertio init`; set ADSERTIO_DIR to put it elsewhere)".to_string())
     }
 
     fn at(dir: PathBuf) -> Result<Store, String> {
@@ -136,6 +175,9 @@ pub fn claims_ready(store: &Store, create: bool) -> Result<(), String> {
         )),
     }
 }
+
+/// What a read says when there is no store: a fact, with what happens next.
+pub const NO_CLAIMS_YET: &str = "no claims yet; the first adsertio_claim creates the store";
 
 pub fn project_dir() -> Option<PathBuf> {
     Store::open().ok().map(|s| s.project)

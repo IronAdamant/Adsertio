@@ -30,16 +30,10 @@ pub fn apply(project: &Path, created: &str, evidence: &mut Evidence) {
         note_no_time(evidence);
         return;
     }
+    let mut older = false;
     if let Some(at) = evidence.at {
         match created_unix(created) {
-            Some(created_at) if at + 1.0 < created_at as f64 => {
-                evidence.state = State::Stale;
-                evidence.detail = format!(
-                    "stale: evidence is older than the claim; {}",
-                    evidence.detail
-                );
-                return;
-            }
+            Some(created_at) if at + 1.0 < created_at as f64 => older = true,
             Some(_) => {}
             None => {
                 evidence.state = State::Stale;
@@ -52,8 +46,40 @@ pub fn apply(project: &Path, created: &str, evidence: &mut Evidence) {
         }
     }
     if evidence.commits.is_empty() {
+        if older {
+            stale_by_time(evidence);
+        }
         return;
     }
+    if !older {
+        check_commits(project, evidence);
+        return;
+    }
+    // Run before the claim (a hand-back: test first, claim after). A pass
+    // tied to HEAD's commit, or to a tested tree that is HEAD's, tested the
+    // code the project has now, so when it ran does not matter.
+    let before = evidence.clone();
+    check_commits(project, evidence);
+    if evidence.state == State::Pass {
+        evidence
+            .detail
+            .push_str("; ran before the claim, on the code HEAD has now, so it still holds");
+    } else {
+        *evidence = before;
+        stale_by_time(evidence);
+    }
+}
+
+fn stale_by_time(evidence: &mut Evidence) {
+    evidence.state = State::Stale;
+    evidence.detail = format!(
+        "stale: evidence is older than the claim; {}",
+        evidence.detail
+    );
+}
+
+/// The commit and tree checks of a pass that carries a commit.
+fn check_commits(project: &Path, evidence: &mut Evidence) {
     match head_commit(project) {
         Ok((head, head_tree)) => {
             // Some(true): a tested tree is HEAD's tree; Some(false): it differs

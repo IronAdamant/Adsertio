@@ -13,24 +13,29 @@ pub static TOOLS: &[Tool] = &[
     Tool {
         name: "adsertio_claim",
         group: "core",
-        description: "Record claims (one line each: something is true) with evidence pointers tool:path[#selector] (tool trammel, chisel, probatio or relatum; path inside the project). Record all claims in one call with claims; a bad item writes nothing. Never overwrites.",
+        description: "State a result so it can be checked, instead of being taken on your word. A claim is one line plus evidence pointers tool:path[#selector] (trammel, chisel, probatio, relatum). Pass all in claims; a bad item writes nothing. The first call creates the store.",
+        read_only: false,
         params: &[
-            Param { name: "claims", kind: Kind::ObjList, required: false, doc: "Several claims, each with the fields below. Not with the single-claim fields.", choices: &[], fields: CLAIM_FIELDS },
+            Param { name: "claims", kind: Kind::ObjList, required: false, doc: "Several claims. Not with the single-claim fields.", choices: &[], fields: CLAIM_FIELDS },
             Param { name: "summary", kind: Kind::Str, required: false, doc: "One claim: one line, at most 200 characters.", choices: &[], fields: &[] },
             Param { name: "evidence", kind: Kind::StrList, required: false, doc: "", choices: &[], fields: &[] },
             Param { name: "author", kind: Kind::Str, required: false, doc: "Agent slug. Default: agent.", choices: &[], fields: &[] },
-            Param { name: "body", kind: Kind::Str, required: false, doc: "Why it matters, under 300 words.", choices: &[], fields: &[] },
+            Param { name: "body", kind: Kind::Str, required: false, doc: "Why it matters.", choices: &[], fields: &[] },
             Param { name: "id", kind: Kind::Str, required: false, doc: "Slug. Default: made from summary.", choices: &[], fields: &[] },
-            Param { name: "tags", kind: Kind::StrList, required: false, doc: "Slugs.", choices: &[], fields: &[] },
+            Param { name: "tags", kind: Kind::StrList, required: false, doc: "Slugs. prediction: stated before its test.", choices: &[], fields: &[] },
         ],
         run: claim_add,
     },
     Tool {
         name: "adsertio_view",
         group: "core",
-        description: "Claims with their verdict and each pointer's state. verified: has evidence, all passing; refuted: any failing; else unverified, with a reason per pointer. Omit limit for every match; if truncated, pass next_after as after.",
+        description: "Check claims: verified (all evidence passes), refuted (any fails) or unverified, with a reason per pointer. Filter by id, author or tag; score gives the tally only. Omit limit for all; if truncated, pass next_after as after.",
+        read_only: true,
         params: &[
             Param { name: "id", kind: Kind::Str, required: false, doc: "Only this claim.", choices: &[], fields: &[] },
+            Param { name: "author", kind: Kind::Str, required: false, doc: "", choices: &[], fields: &[] },
+            Param { name: "tag", kind: Kind::Str, required: false, doc: "", choices: &[], fields: &[] },
+            Param { name: "score", kind: Kind::Bool, required: false, doc: "Only the tally: of N, verified, refuted, still open.", choices: &[], fields: &[] },
             Param { name: "verdict", kind: Kind::Str, required: false, doc: "Not with states.", choices: &["verified", "refuted", "unverified"], fields: &[] },
             Param { name: "states", kind: Kind::StrList, required: false, doc: "Any of these verdicts. Not with verdict.", choices: &["verified", "refuted", "unverified"], fields: &[] },
             Param { name: "compact", kind: Kind::Bool, required: false, doc: "Pointer states without detail.", choices: &[], fields: &[] },
@@ -43,7 +48,8 @@ pub static TOOLS: &[Tool] = &[
     Tool {
         name: "adsertio_attach",
         group: "core",
-        description: "Add evidence pointers to existing claims. For several claims use one call with items; a bad, repeated or already present pointer, or an unknown id, writes nothing.",
+        description: "Add evidence pointers to existing claims; several at once in items. A bad or repeated pointer or an unknown id writes nothing.",
+        read_only: false,
         params: &[
             Param { name: "items", kind: Kind::ObjList, required: false, doc: "One {id, evidence} per claim. Not with id or evidence.", choices: &[], fields: ATTACH_FIELDS },
             Param { name: "id", kind: Kind::Str, required: false, doc: "One claim id.", choices: &[], fields: &[] },
@@ -54,7 +60,8 @@ pub static TOOLS: &[Tool] = &[
     Tool {
         name: "adsertio_ls",
         group: "core",
-        description: "Claim ids, summaries and pointer counts. Cheap: reads no evidence and gives no verdict. count is the whole store.",
+        description: "Claim ids, summaries and pointer counts. Cheap: reads no evidence, gives no verdict.",
+        read_only: true,
         params: &[
             Param { name: "limit", kind: Kind::UInt, required: false, doc: "", choices: &[], fields: &[] },
             Param { name: "offset", kind: Kind::UInt, required: false, doc: "Skip this many.", choices: &[], fields: &[] },
@@ -64,7 +71,8 @@ pub static TOOLS: &[Tool] = &[
     Tool {
         name: "adsertio_doctor",
         group: "core",
-        description: "Find what is wrong: the store, damaged claims, malformed evidence times, git, and the Trammel, Chisel, Probatio and Relatum files. Returns {ok, checks}; each failing check has a fix.",
+        description: "Find what is wrong: store, damaged claims, git, and where each evidence store is read. Returns {ok, checks}; a failing check has a fix.",
+        read_only: false,
         params: &[
             Param { name: "fix", kind: Kind::Bool, required: false, doc: "First remove temp and lock files left by a dead writer.", choices: &[], fields: &[] },
         ],
@@ -73,7 +81,8 @@ pub static TOOLS: &[Tool] = &[
     Tool {
         name: "adsertio_guide",
         group: "core",
-        description: "How a verdict is decided, pointer shapes, paging, and what to do after compaction.",
+        description: "How a verdict is decided, pointer shapes, a hand-back example, predictions, paging, after compaction.",
+        read_only: true,
         params: &[],
         run: guide,
     },
@@ -294,11 +303,28 @@ fn write_draft(
 }
 
 fn claim_add(a: &Args) -> Result<Value, String> {
-    let store = Store::open()?;
-    crate::store::claims_ready(&store, false)?;
-    if a.has("claims") {
-        return claim_batch(&store, a);
+    let (store, made) = Store::open_or_init()?;
+    crate::store::claims_ready(&store, true)?;
+    let mut out = if a.has("claims") {
+        claim_batch(&store, a)?
+    } else {
+        claim_one(&store, a)?
+    };
+    if made {
+        if let Value::Object(fields) = &mut out {
+            fields.push((
+                "store".to_string(),
+                Value::String(format!(
+                    "created {} (first claim in this project; nothing else to set up)",
+                    store.dir.display()
+                )),
+            ));
+        }
     }
+    Ok(out)
+}
+
+fn claim_one(store: &Store, a: &Args) -> Result<Value, String> {
     if !a.has("summary") {
         return Err(
             "missing required argument: summary. To record several claims, pass claims: [{summary, evidence}, ...] in one call."
@@ -583,7 +609,12 @@ fn attach_one(store: &Store, id: &str, incoming: &[String], write: bool) -> Resu
 
 fn ls(a: &Args) -> Result<Value, String> {
     let (limit, offset) = page_args(a)?;
-    let store = Store::open()?;
+    let Some(store) = Store::open_if_any()? else {
+        return Ok(no_claims_yet(vec![
+            ("claims", Value::Array(Vec::new())),
+            ("count", Value::uint(0)),
+        ]));
+    };
     let claims = claim::load_all(&store)?;
     let rows: Vec<Value> = claims
         .iter()
@@ -611,8 +642,35 @@ fn view(a: &Args) -> Result<Value, String> {
     let filter = verdict_filter(a)?;
     let after = crate::paging::parse_after(a.str("after"))?;
     let compact = a.bool("compact") == Some(true);
-    let store = Store::open()?;
+    let Some(store) = Store::open_if_any()? else {
+        if let Some(id) = a.str("id") {
+            return Err(format!(
+                "no claim with id \"{}\": {}",
+                fsx::clip(id, 60),
+                crate::store::NO_CLAIMS_YET
+            ));
+        }
+        return Ok(no_claims_yet(vec![
+            ("claims", Value::Array(Vec::new())),
+            (
+                "counts",
+                Value::obj(vec![
+                    ("verified", Value::uint(0)),
+                    ("refuted", Value::uint(0)),
+                    ("unverified", Value::uint(0)),
+                ]),
+            ),
+            ("counts_complete", Value::Bool(true)),
+            ("truncated", Value::Bool(false)),
+        ]));
+    };
     let mut claims = claim::load_all(&store)?;
+    if let Some(author) = a.str("author") {
+        claims.retain(|c| c.author == author);
+    }
+    if let Some(tag) = a.str("tag") {
+        claims.retain(|c| c.tags.iter().any(|t| t == tag));
+    }
     let scoped = a.str("id").is_some();
     if let Some(id) = a.str("id") {
         claims.retain(|c| c.id == id);
@@ -631,7 +689,10 @@ fn view(a: &Args) -> Result<Value, String> {
         verdict: a.str("verdict"),
         states: a.list("states"),
         compact,
+        author: a.str("author"),
+        tag: a.str("tag"),
     };
+    let score = a.bool("score") == Some(true);
     let query = crate::paging::Query {
         limit,
         offset,
@@ -640,7 +701,49 @@ fn view(a: &Args) -> Result<Value, String> {
         compact,
         scoped,
     };
+    if score {
+        return crate::cache::with_cache(|| tally(&project, &claims, a));
+    }
     crate::cache::with_cache(|| Ok(crate::paging::assemble(&project, &claims, &query, &hint)))
+}
+
+/// The answer to a read when no claim was ever recorded.
+fn no_claims_yet(mut fields: Vec<(&str, Value)>) -> Value {
+    fields.push(("note", Value::str(crate::store::NO_CLAIMS_YET)));
+    Value::obj(fields)
+}
+
+/// `score`: how many claims (of this author or tag) are verified, refuted
+/// or still open, in one sentence and as numbers. No rows.
+fn tally(project: &std::path::Path, claims: &[Claim], a: &Args) -> Result<Value, String> {
+    let (mut verified, mut refuted, mut open) = (0u64, 0u64, 0u64);
+    for claim in claims {
+        match verdict::view(project, claim).verdict {
+            verdict::Verdict::Verified => verified += 1,
+            verdict::Verdict::Refuted => refuted += 1,
+            verdict::Verdict::Unverified => open += 1,
+        }
+    }
+    let total = claims.len() as u64;
+    let mut of = String::new();
+    if let Some(tag) = a.str("tag") {
+        of.push_str(&format!(" tagged {tag}"));
+    }
+    if let Some(author) = a.str("author") {
+        of.push_str(&format!(" by {author}"));
+    }
+    Ok(Value::obj(vec![
+        (
+            "score",
+            Value::String(format!(
+                "of {total} claims{of}: {verified} verified, {refuted} refuted, {open} still open"
+            )),
+        ),
+        ("total", Value::uint(total)),
+        ("verified", Value::uint(verified)),
+        ("refuted", Value::uint(refuted)),
+        ("open", Value::uint(open)),
+    ]))
 }
 
 const LARGE_LIST: u64 = 100;
@@ -764,7 +867,7 @@ fn hint_call(tool: &str, args: &Args, limit: usize, offset: u64) -> String {
     }
     fields.push(format!("\"limit\":{limit}"));
     fields.push(format!("\"offset\":{offset}"));
-    format!("{tool} with {{{}}}", fields.join(","))
+    format!("{} with {{{}}}", crate::tool::seen(tool), fields.join(","))
 }
 
 fn json_escape(text: &str) -> String {
@@ -898,7 +1001,25 @@ fn guide(_a: &Args) -> Result<Value, String> {
         (
             "stale_after_commit",
             Value::str(
-                "A Chisel or Trammel pass recorded before a commit is stale once HEAD moves, unless Chisel recorded the tested tree (Chisel 0.25.0 and later) and it is HEAD's tree: testing uncommitted work, then committing exactly that work, keeps the pass fresh. Otherwise rerun the tests at HEAD (for example chisel run -- <test command>), then view again.",
+                "A pass that names HEAD's commit (or, for Chisel, HEAD's tested tree) counts even if it ran before the claim, so run first and claim after works. A Chisel or Trammel pass recorded before a commit is stale once HEAD moves, unless Chisel recorded the tested tree (Chisel 0.25.0 and later) and it is HEAD's tree: testing uncommitted work, then committing exactly that work, keeps the pass fresh. Otherwise rerun the tests at HEAD (for example chisel run -- <test command>), then view again.",
+            ),
+        ),
+        (
+            "hand_back",
+            Value::str(
+                "End a task with its results as claims, one call, every item tagged with your lane slug: adsertio_claim {\"claims\":[{\"summary\":\"cargo test passed on commit 1a2b3c4\",\"evidence\":[\"trammel:.trammel/store#plan-3/step-2\"],\"author\":\"lane-a\",\"tags\":[\"lane-a\"]},{\"summary\":\"test t_cap holds the fix\",\"evidence\":[\"chisel:.chisel/store#test:tests/cap.rs:t_cap\"],\"author\":\"lane-a\",\"tags\":[\"lane-a\"]}]}. Put the returned ids and the tag in your hand-back. A reviewer's first step is adsertio_view {\"tag\":\"lane-a\",\"compact\":true}: any unverified or refuted claim is a finding. A claim whose evidence did not come from a run (no pointer yet) is unverified, which is the honest state.",
+            ),
+        ),
+        (
+            "predictions",
+            Value::str(
+                "State a guess before its test: adsertio_claim with tags [\"prediction\"] and no evidence (it is unverified, which means still open). When the test runs, adsertio_attach the pointer: it becomes verified or refuted. Your record: adsertio_view {\"tag\":\"prediction\",\"author\":\"<you>\",\"score\":true} answers \"of N claims: verified, refuted, still open\".",
+            ),
+        ),
+        (
+            "stores",
+            Value::str(
+                "A pointer names the store as it sits in the project (.trammel/store, .chisel/store). When TRAMMEL_DB_PATH or CHISEL_STORAGE_DIR is set (Mem-Harness sets both), that tool's store is read from that folder instead. adsertio_doctor says where each was read.",
             ),
         ),
         (

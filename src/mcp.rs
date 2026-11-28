@@ -223,11 +223,18 @@ fn list(server: &Server) -> Value {
                 d.push_str(" NOTICE: ");
                 d.push_str(n);
             }
-            Value::obj(vec![
+            let mut fields = vec![
                 ("name", Value::str(t.name)),
                 ("description", Value::String(d)),
                 ("inputSchema", t.schema()),
-            ])
+            ];
+            if t.read_only {
+                fields.push((
+                    "annotations",
+                    Value::obj(vec![("readOnlyHint", Value::Bool(true))]),
+                ));
+            }
+            Value::obj(fields)
         })
         .collect();
     Value::obj(vec![("tools", Value::Array(tools))])

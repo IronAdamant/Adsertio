@@ -381,10 +381,27 @@ fn store_file_check(project: &Path, tool: &'static str, rel: &str) -> Check {
     } else {
         "chisel_store"
     };
-    let path = project.join(rel);
+    let at = if tool == "trammel" {
+        crate::home::trammel(project, rel)
+    } else {
+        crate::home::chisel(project, rel)
+    };
+    let path = at.path.clone();
     let meta = match std::fs::symlink_metadata(&path) {
         Ok(meta) => meta,
-        Err(_) => return Check::pass(name, format!("{rel} is not present")),
+        Err(_) => {
+            return Check::pass(
+                name,
+                format!(
+                    "{rel} is not present: looked at {}{}",
+                    path.display(),
+                    match at.var {
+                        Some(var) => format!(" ({var} is set)"),
+                        None => String::new(),
+                    }
+                ),
+            )
+        }
     };
     let size = std::fs::metadata(&path)
         .map(|m| m.len())
@@ -411,7 +428,14 @@ fn store_file_check(project: &Path, tool: &'static str, rel: &str) -> Check {
         format!("chisel:{rel}#test:adsertio-doctor-probe")
     };
     let evidence = verdict::read_evidence(project, &probe);
-    let size_text = format!("{rel} is {size} bytes{near}");
+    let size_text = format!(
+        "{rel} is {size} bytes{near}; read at {}{}",
+        path.display(),
+        match at.var {
+            Some(var) => format!(" ({var} is set)"),
+            None => String::new(),
+        }
+    );
     match evidence.state {
         State::Unreadable => {
             let detail = evidence.detail;

@@ -1,5 +1,44 @@
 # Changelog
 
+## 1.6.0 (2026-11-29)
+
+Same claim format. Set-up, stores that moved, hand-backs and predictions.
+
+- First use sets itself up. The first `adsertio_claim` in a project with no
+  store creates `.adsertio/` where `adsertio init` would, and says so once in
+  its reply (`store`). `adsertio_view` and `adsertio_ls` with no store answer
+  "no claims yet" with exit 0 and an empty list, and create nothing.
+- Evidence still resolves when the Trammel and Chisel stores are outside the
+  project. The pointer text stays `.trammel/store` or `.chisel/store`. When
+  `TRAMMEL_DB_PATH` (a folder holding `store`, `journal`, `lock`; a path
+  ending `.db` means the `.trammel` folder beside it, as Trammel reads it) or
+  `CHISEL_STORAGE_DIR` (a folder holding `store`, `shards/`) is set, that
+  store is read there. Missing and unreadable details, and `adsertio doctor`,
+  say where it looked. Before this, a store moved out by Mem-Harness 0.5.0
+  made every such pointer `missing`.
+- Predictions. Tag a claim `prediction` and give it no evidence (it is
+  unverified: still open); attach the test later. `adsertio_view` takes
+  `author` and `tag` filters and `score: true`, which answers only "of N
+  claims tagged prediction by <you>: V verified, R refuted, O still open".
+- Hand-backs. `adsertio_guide` has a worked example (`hand_back`): claims in
+  one call tagged with the lane, and the reviewer's first call
+  `adsertio_view {"tag": ...}`.
+- The tool description now reads "State a result so it can be checked,
+  instead of being taken on your word".
+- `adsertio ready [--json]`: one line of state (`missing` with "the first
+  adsertio_claim creates it", `empty`, or a claim count and how many have no
+  evidence yet). Exit 0 whatever the answer. It reads claim files, not the
+  evidence.
+- Freshness: a pass that names a commit that is HEAD (or a Chisel tested
+  tree that is HEAD's tree, or differs only in tool state) is fresh whenever
+  it ran, and the detail says "ran before the claim". Before, the
+  older-than-the-claim rule came first, so a hand-back (run, then claim)
+  was always `stale`. A pass with no commit or tree keeps the time rule, and a
+  pass on another commit is still `stale`. A failure is unchanged.
+- `tools/list` marks `adsertio_view`, `adsertio_ls` and `adsertio_guide` with
+  `readOnlyHint`. Hints that name a tool honour `MEM_HARNESS_TOOL_PREFIX`.
+  No tool takes `project_root`: the project is the working directory.
+
 ## 1.5.0
 
 Same claim format as 1.4.0, with a fourth evidence tool. A project rule kept
