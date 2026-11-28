@@ -57,6 +57,30 @@ The binaries land in `target/release/`.
 
 ## A first claim
 
+There is nothing to set up: the first `adsertio_claim` creates `.adsertio/`
+(`adsertio init` does the same by hand). Until then `view` and `ls` say
+"no claims yet".
+
+### Stores outside the project
+
+Trammel and Chisel stores may live outside the project (Mem-Harness 0.5.0 and
+later puts them under `~/.mem-harness/projects/<id>/`). Write pointers as
+usual, `trammel:.trammel/store#...` and `chisel:.chisel/store#...`. When
+`TRAMMEL_DB_PATH` (a folder with `store`; a `.db` path means the `.trammel`
+folder beside it) or `CHISEL_STORAGE_DIR` (a folder with `store` and
+`shards/`) is set in Adsertio's environment, that store is read there.
+`adsertio doctor` shows where each was read.
+
+### Hand-backs and predictions
+
+End a task with its results as claims (see `adsertio guide`, `hand_back`),
+tagged with your lane, and have the reviewer call `adsertio view --tag lane`.
+Record a guess before its test as a claim tagged `prediction` with no
+evidence; attach the test later. `adsertio view --tag prediction --author me
+--score` gives "of N claims: verified, refuted, still open". `adsertio ready
+--json` prints one line of state for a host.
+
+
 ```sh
 cd your-project
 adsertio init                          # creates .adsertio/ here

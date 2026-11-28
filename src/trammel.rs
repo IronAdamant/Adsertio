@@ -20,13 +20,18 @@ pub fn evaluate(project: &Path, pointer: &str) -> Evidence {
         return evidence(pointer, State::Unreadable, text);
     }
     let (_, rel, selector) = selector::split(pointer);
-    let index = match crate::cache::trammel(project, rel, || {
-        let loaded = read::load_trammel_text(project, rel)?;
-        crate::trammel_idx::parse(&loaded.text, rel)
+    let at = crate::home::trammel(project, rel);
+    let index = match crate::cache::trammel(&at.root, &at.rel, || {
+        let loaded = read::load_trammel_text(&at.root, &at.rel)?;
+        crate::trammel_idx::parse(&loaded.text, &at.rel)
     }) {
         Ok(index) => index,
-        Err(ReadError::Missing(text)) => return evidence(pointer, State::Missing, text),
-        Err(ReadError::Unreadable(text)) => return evidence(pointer, State::Unreadable, text),
+        Err(ReadError::Missing(text)) => {
+            return evidence(pointer, State::Missing, at.explain(text))
+        }
+        Err(ReadError::Unreadable(text)) => {
+            return evidence(pointer, State::Unreadable, at.explain(text))
+        }
     };
     let sel = match selector::trammel(selector.unwrap_or("")) {
         Ok(sel) => sel,

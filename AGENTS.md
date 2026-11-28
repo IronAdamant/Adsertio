@@ -59,6 +59,7 @@ cargo build --release --locked
 - `src/mcp.rs` the server. `src/groups.rs` the `agent-tools` block.
 - `src/claim.rs` claims and pointers. `src/store.rs` store lookup. `src/cli.rs`
   the command line and the flag parser.
+- `src/home.rs` where the Trammel and Chisel stores are read (`TRAMMEL_DB_PATH`, `CHISEL_STORAGE_DIR`); `tests/round3.rs` covers it.
 - `src/hook.rs` the `adsertio hook` snippets and `view --wrap`. `src/doctor.rs`
   the `adsertio doctor` checks.
 - `.github/workflows/release.yml` builds the GitHub release when a `v*` tag is pushed. No npm, no crates.io.

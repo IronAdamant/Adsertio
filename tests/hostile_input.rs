@@ -105,11 +105,16 @@ fn ids_are_guarded() {
 }
 
 #[test]
-fn no_store_is_an_error_and_creates_nothing() {
+fn attach_with_no_store_is_an_error_and_creates_nothing() {
     let dir = project("nostore");
     let replies = talk(
         &dir,
-        call("adsertio_claim", r#"{"summary":"s"}"#, 1).as_bytes(),
+        call(
+            "adsertio_attach",
+            r#"{"id":"s","evidence":["relatum:.swarmnotes#n"]}"#,
+            1,
+        )
+        .as_bytes(),
     );
     assert!(
         is_error(&replies[0]) && replies[0].contains("adsertio init"),

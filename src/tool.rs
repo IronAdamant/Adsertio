@@ -32,6 +32,8 @@ pub struct Tool {
     pub name: &'static str,
     pub group: &'static str,
     pub description: &'static str,
+    /// Changes nothing: the host may offer it to a reviewer.
+    pub read_only: bool,
     pub params: &'static [Param],
     pub run: fn(&Args) -> Result<Value, String>,
 }
@@ -279,5 +281,15 @@ fn check_value(p: &Param, v: &Value) -> Result<(), String> {
             Ok(())
         }
         (Kind::ObjList, _) => bad("an array of objects"),
+    }
+}
+
+/// A tool of ours as the agent sees it: behind Mem-Harness the host adds
+/// `MEM_HARNESS_TOOL_PREFIX` (empty for names that already carry the tool's
+/// own prefix, as these do).
+pub fn seen(name: &str) -> String {
+    match std::env::var("MEM_HARNESS_TOOL_PREFIX") {
+        Ok(prefix) if !prefix.is_empty() => format!("{prefix}{name}"),
+        _ => name.to_string(),
     }
 }

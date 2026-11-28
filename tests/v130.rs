@@ -856,7 +856,7 @@ fn the_tools_tell_an_agent_to_batch() {
         b"{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/list\"}\n",
     );
     assert!(
-        reply[0].contains("Record all claims in one call"),
+        reply[0].contains("State a result so it can be checked"),
         "{}",
         reply[0]
     );
@@ -899,14 +899,15 @@ fn view_if_store_is_silent_without_a_store() {
         .unwrap();
     assert_eq!(out.status.code(), Some(0));
     assert!(out.stdout.is_empty() && out.stderr.is_empty());
-    // Without the flag it is still an error.
+    // Without the flag it says plainly that there are no claims yet.
     let out = std::process::Command::new(CLI)
         .args(["view", "--compact"])
         .current_dir(&dir)
         .env_remove("ADSERTIO_DIR")
         .output()
         .unwrap();
-    assert_eq!(out.status.code(), Some(1));
+    assert_eq!(out.status.code(), Some(0));
+    assert!(String::from_utf8_lossy(&out.stdout).contains("no claims yet"));
     // With a store it prints the view as usual.
     init(&dir);
     let out = std::process::Command::new(CLI)
