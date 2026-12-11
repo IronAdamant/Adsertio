@@ -18,13 +18,13 @@ USAGE
   adsertio claim --summary S [--evidence tool:path[#selector]]... [--author A] [--body B] [--id I] [--tags T]...
   adsertio attach --items JSON | --items-file PATH     several claims at once
   adsertio attach --id I --evidence tool:path[#selector]...
-  adsertio view [--id I] [--verdict verified|refuted|unverified] [--states S]... [--compact] [--limit N] [--offset N] [--after CURSOR] [--wrap cursor|claude-subagent] [--if-store]
+  adsertio view [--id I] [--verdict verified|refuted|unverified] [--states S]... [--compact] [--limit N] [--offset N] [--after CURSOR] [--wrap cursor|claude-subagent|agy] [--if-store]
   adsertio ls [--limit N] [--offset N]
   adsertio guide
   adsertio check                      read every claim; fail on any damage
   adsertio ready [--json]             one line: is the store usable (exit 0 either way)
   adsertio doctor [--fix]             diagnose the store, git and the evidence stores
-  adsertio hook [--host claude|cursor|generic]    print a session-start hook to paste
+  adsertio hook [--host claude|cursor|agy|generic]    print a session-start hook to paste
   adsertio mcp                        start the stdio MCP server (same as adsertio-mcp)
   adsertio --version
 
@@ -167,10 +167,33 @@ fn view(argv: &[String]) -> i32 {
         }
         i += 1;
     }
+    if wrap.as_deref() == Some("agy") {
+        let mut stdin = String::new();
+        let _ = std::io::Read::read_to_string(&mut std::io::stdin(), &mut stdin);
+        if let Ok(doc) = crate::json::parse(stdin.trim()) {
+            if let Some(cwd) = doc
+                .get("cwd")
+                .and_then(Value::as_str)
+                .filter(|s| !s.trim().is_empty())
+                .or_else(|| {
+                    doc.get("workspacePaths")
+                        .and_then(Value::as_array)
+                        .and_then(|a| a.first())
+                        .and_then(Value::as_str)
+                        .filter(|s| !s.trim().is_empty())
+                })
+            {
+                let _ = std::env::set_current_dir(cwd);
+            }
+        }
+    }
     if if_store
         && std::env::var_os("ADSERTIO_DIR").is_none()
         && crate::store::Store::open().is_err()
     {
+        if wrap.as_deref() == Some("agy") {
+            println!("{{}}");
+        }
         return 0;
     }
     let out = match run_tool(tool("adsertio_view"), &rest) {

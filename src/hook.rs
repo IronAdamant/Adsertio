@@ -16,7 +16,7 @@ const PARAMS: &[Param] = &[Param {
     name: "host",
     kind: Kind::Str,
     required: false,
-    doc: "claude, cursor or generic.",
+    doc: "claude, cursor, agy or generic.",
     choices: &[],
     fields: &[],
 }];
@@ -37,11 +37,11 @@ pub const VIEW_ARGS: &[&str] = &[
 ];
 
 /// The `--wrap` values `adsertio view` takes, for hosts that want JSON.
-pub const WRAPS: &[&str] = &["cursor", "claude-subagent"];
+pub const WRAPS: &[&str] = &["cursor", "claude-subagent", "agy"];
 
 pub fn from_argv(argv: &[String]) -> Result<String, String> {
     let parsed = crate::cli::parse_flags(PARAMS, "hook", argv)
-        .map_err(|e| format!("{e} (hook takes --host claude, cursor or generic)"))?;
+        .map_err(|e| format!("{e} (hook takes --host claude, cursor, agy or generic)"))?;
     let host = parsed
         .get("host")
         .and_then(Value::as_str)
@@ -83,6 +83,14 @@ pub fn cursor_json() -> String {
     )
 }
 
+/// The JSON for AGY's `.agents/hooks.json` (or `~/.gemini/config/hooks.json`), alone.
+pub fn agy_json() -> String {
+    format!(
+        "{{\n  \"adsertio\": {{\n    \"SessionStart\": [\n      {{ \"type\": \"command\", \"command\": \"{}\" }}\n    ]\n  }}\n}}\n",
+        command_line(&["--wrap", "agy"])
+    )
+}
+
 fn snippet(host: &str) -> Result<String, String> {
     let plain = command_line(&[]);
     let text = match host {
@@ -114,9 +122,17 @@ fn snippet(host: &str) -> Result<String, String> {
              {}",
             cursor_json()
         ),
+        "agy" => format!(
+            "# Paste the JSON into .agents/hooks.json or ~/.gemini/config/hooks.json.\n\
+             # SessionStart runs when a conversation starts. With --wrap agy the command reads\n\
+             # workspace cwd from AGY stdin and prints {{\"injectSteps\": [...]}}.\n\
+             # adsertio must be on PATH (on Windows, the folder holding adsertio.exe).\n\
+             {}",
+            agy_json()
+        ),
         other => {
             return Err(format!(
-                "unknown host \"{other}\" (use claude, cursor or generic)"
+                "unknown host \"{other}\" (use claude, cursor, agy or generic)"
             ))
         }
     };
@@ -136,6 +152,13 @@ pub fn wrap(host: &str, text: &str) -> Result<String, String> {
                 ("hookEventName", Value::str("SubagentStart")),
                 ("additionalContext", Value::String(context)),
             ]),
+        )]),
+        "agy" => Value::obj(vec![(
+            "injectSteps",
+            Value::Array(vec![Value::obj(vec![(
+                "systemMessage",
+                Value::obj(vec![("systemMessage", Value::String(context))]),
+            )])]),
         )]),
         other => {
             return Err(format!(
