@@ -118,10 +118,11 @@ fn run_tool(tool: &Tool, argv: &[String]) -> Result<Result<Value, String>, i32> 
 }
 
 /// `view`, plus two command-line-only flags for hooks: `--wrap
-/// cursor|claude-subagent` prints the view inside the JSON a host hook reads,
-/// and `--if-store` prints nothing and exits 0 when no `.adsertio` folder is
-/// found (so a hook set for every project stays quiet where Adsertio is not
-/// used). With ADSERTIO_DIR set, a missing store is still an error.
+/// cursor|claude-subagent|agy` prints the view inside the JSON a host hook
+/// reads, and `--if-store` prints nothing (or `{}` for `agy`) and exits 0 when
+/// no `.adsertio` folder is found (so a hook set for every project stays quiet
+/// where Adsertio is not used). With ADSERTIO_DIR set, a missing store is still
+/// an error.
 fn view(argv: &[String]) -> i32 {
     let mut rest = Vec::new();
     let mut wrap: Option<String> = None;
@@ -169,7 +170,8 @@ fn view(argv: &[String]) -> i32 {
     }
     if wrap.as_deref() == Some("agy") {
         let mut stdin = String::new();
-        let _ = std::io::Read::read_to_string(&mut std::io::stdin(), &mut stdin);
+        let mut limited = std::io::Read::take(std::io::stdin().lock(), 1_048_576);
+        let _ = std::io::Read::read_to_string(&mut limited, &mut stdin);
         if let Ok(doc) = crate::json::parse(stdin.trim()) {
             if let Some(cwd) = doc
                 .get("cwd")
