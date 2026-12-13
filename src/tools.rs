@@ -1207,7 +1207,7 @@ fn guide(_a: &Args) -> Result<Value, String> {
         (
             "findings",
             Value::str(
-                "Findings use severity (p0, p1, p2) and finding_state (open, resolved, partial, regressed, disproven). PA-01: blocking p0/p1 findings cannot be marked disproven without a fresh passing mechanical probe (trammel, chisel, probatio, attestation) or an independent detached sigillum signature (principal != author). PA-05: regressed refutes; open/partial cap at unverified.",
+                "Findings use severity (p0, p1, p2) and finding_state (open, resolved, partial, regressed, disproven). PA-01: blocking p0/p1 findings cannot be marked disproven without a fresh passing mechanical probe (trammel, chisel, probatio, attestation) or an independent detached sigillum signature verified against .agent/allowed_signers (principal != author; custom @signers overrides do not grant PA-01 authority). PA-05: regressed refutes; open/partial cap at unverified.",
             ),
         ),
         (

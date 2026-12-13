@@ -88,6 +88,7 @@ fn evidence(pointer: &str, state: State, detail: impl Into<String>) -> Evidence 
         trees: Vec::new(),
         malformed: false,
         principal: None,
+        canonical_signers: false,
     }
 }
 

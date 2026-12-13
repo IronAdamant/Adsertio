@@ -65,6 +65,10 @@ pub struct Evidence {
     pub malformed: bool,
     /// Verified signer principal for a detached `sigillum:` signature.
     pub principal: Option<String>,
+    /// True only when a detached `sigillum:` signature verified strictly
+    /// against the project's canonical `.agent/allowed_signers` trust anchor
+    /// (no custom `@<signers>` override and no symlinks).
+    pub canonical_signers: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -106,6 +110,7 @@ pub fn read_evidence(project: &Path, pointer: &str) -> Evidence {
         trees: Vec::new(),
         malformed: false,
         principal: None,
+        canonical_signers: false,
     };
     if let Err(e) = claim::valid_pointer(pointer) {
         return mk(State::Unreadable, e);
@@ -175,14 +180,16 @@ pub fn read_evidence(project: &Path, pointer: &str) -> Evidence {
     )
 }
 
-pub const PA01_REASON: &str = "PA-01 violation: blocking p0/p1 finding cannot be disproven without a fresh passing mechanical probe (trammel, chisel, probatio, or attestation) or an independent detached sigillum signature (principal != author)";
+pub const PA01_REASON: &str = "PA-01 violation: blocking p0/p1 finding cannot be disproven without a fresh passing mechanical probe (trammel, chisel, probatio, or attestation) or an independent detached sigillum signature verified against .agent/allowed_signers (principal != author)";
 
 /// True when `evidence` (already evaluated and freshness-checked) carries
 /// PA-01 disproof authority for a blocking (`p0`/`p1`) finding:
 /// 1. A fresh `State::Pass` mechanical probe (`trammel:`, `chisel:`,
 ///    `probatio:`, or `attestation:`), OR
-/// 2. A fresh `State::Pass` detached `sigillum:` signature whose verified
-///    signer `principal` differs from `claim.author`.
+/// 2. A fresh `State::Pass` detached `sigillum:` signature verified strictly
+///    against the project's canonical `.agent/allowed_signers` trust anchor
+///    (no custom `@<signers>` override) whose verified signer `principal`
+///    differs from `claim.author`.
 ///
 /// A `relatum:` note alone never unlocks `disproven`.
 pub fn has_disproof_authority(claim: &Claim, evidence: &[Evidence]) -> bool {
@@ -190,13 +197,23 @@ pub fn has_disproof_authority(claim: &Claim, evidence: &[Evidence]) -> bool {
         if ev.state != State::Pass {
             return false;
         }
-        let (tool, _, _) = crate::selector::split(&ev.pointer);
+        let (tool, path, sel) = crate::selector::split(&ev.pointer);
         match tool {
             "trammel" | "chisel" | "probatio" | "attestation" => true,
-            "sigillum" => ev
-                .principal
-                .as_deref()
-                .is_some_and(|who| !who.is_empty() && who != claim.author),
+            "sigillum" => {
+                ev.canonical_signers
+                    && matches!(
+                        crate::selector::sigillum(path, sel),
+                        Ok(crate::selector::Sigillum::DetachedSig { signers, .. })
+                            if signers
+                                .as_deref()
+                                .is_none_or(crate::sigillum_ev::is_canonical_signers_rel)
+                    )
+                    && ev
+                        .principal
+                        .as_deref()
+                        .is_some_and(|who| !who.is_empty() && who != claim.author)
+            }
             _ => false,
         }
     })

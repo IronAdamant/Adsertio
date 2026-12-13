@@ -15,8 +15,9 @@ use adsertio::json::{self, Value};
 use adsertio::verdict::{read_evidence, State};
 use common::*;
 use std::fs;
+use std::io::Write;
 use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::process::{Command, Stdio};
 
 fn cli_out(dir: &Path, args: &[&str]) -> (i32, String, String) {
     let out = Command::new(CLI)
@@ -45,6 +46,31 @@ fn cli_env(dir: &Path, args: &[&str], key: &str, val: &str) -> (i32, String, Str
         String::from_utf8_lossy(&out.stdout).into_owned(),
         String::from_utf8_lossy(&out.stderr).into_owned(),
     )
+}
+
+fn talk_env(dir: &Path, input: &[u8], key: &str, val: &str) -> Vec<String> {
+    let mut child = Command::new(SERVER)
+        .current_dir(dir)
+        .env_remove("ADSERTIO_DIR")
+        .env(key, val)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    let mut stdin = child.stdin.take().unwrap();
+    let data = input.to_vec();
+    let writer = std::thread::spawn(move || {
+        let _ = stdin.write_all(&data);
+    });
+    let out = child.wait_with_output().unwrap();
+    writer.join().unwrap();
+    assert!(out.status.success(), "server exited with {:?}", out.status);
+    String::from_utf8(out.stdout)
+        .unwrap()
+        .lines()
+        .map(String::from)
+        .collect()
 }
 
 fn git(dir: &Path, args: &[&str]) -> String {
@@ -1041,4 +1067,378 @@ fn rule5_extra_frontmatter_and_stamp_drift_and_no_read_creation() {
     let parsed_after = Claim::parse("stamped", &after).unwrap();
     assert!(!parsed_after.drifted);
     assert_eq!(parsed_after.extra.len(), 1);
+}
+
+#[test]
+fn pa01_rejects_custom_signers_override_on_cli_and_mcp_write_and_read() {
+    let dir = project("s2-pa01-r2-signers");
+    let keydir = project("s2-pa01-r2-keys");
+    init(&dir);
+
+    // Canonical repo trust anchor trusts ONLY human-reviewer.
+    let (human_key, human_pub) = make_ssh_keypair(&keydir, "human");
+    let (attacker_key, attacker_pub) = make_ssh_keypair(&keydir, "attacker");
+    fs::create_dir_all(dir.join(".agent")).unwrap();
+    fs::write(
+        dir.join(".agent/allowed_signers"),
+        format!("human-reviewer {human_pub}\n"),
+    )
+    .unwrap();
+
+    // Attacker writes evil_signers (both distinct fake name and spoofed human-reviewer name)
+    // and signs disproof.md with their own ephemeral key.
+    fs::write(
+        dir.join("evil_signers"),
+        format!("fake-reviewer {attacker_pub}\n"),
+    )
+    .unwrap();
+    fs::write(
+        dir.join("evil_spoof_signers"),
+        format!("human-reviewer {attacker_pub}\n"),
+    )
+    .unwrap();
+
+    let disproof = dir.join("disproof.md");
+    fs::write(&disproof, "Claiming p0 finding is a false positive.\n").unwrap();
+    let forged_sig_tmp = ssh_sign(&attacker_key, &disproof, "sigillum");
+    let forged_sig = dir.join("disproof.forged.sig");
+    fs::rename(&forged_sig_tmp, &forged_sig).unwrap();
+
+    let human_sig_tmp = ssh_sign(&human_key, &disproof, "sigillum");
+    let human_sig = dir.join("disproof.human.sig");
+    fs::rename(&human_sig_tmp, &human_sig).unwrap();
+
+    let evil_ptr = "sigillum:disproof.md#sig:disproof.forged.sig@evil_signers";
+    let spoof_ptr = "sigillum:disproof.md#sig:disproof.forged.sig@evil_spoof_signers";
+    let forged_canon_ptr = "sigillum:disproof.md#sig:disproof.forged.sig@.agent/allowed_signers";
+    let human_default_ptr = "sigillum:disproof.md#sig:disproof.human.sig";
+    let human_canon_ptr = "sigillum:disproof.md#sig:disproof.human.sig@.agent/allowed_signers";
+
+    // Sanity check: custom @evil_signers still verifies as general evidence,
+    // but canonical_signers MUST be false so PA-01 never trusts it.
+    let ev = read_evidence(&dir, evil_ptr);
+    assert_eq!(ev.state, State::Pass, "{}", ev.detail);
+    assert_eq!(ev.principal.as_deref(), Some("fake-reviewer"));
+    assert!(!ev.canonical_signers);
+
+    let mut backends: Vec<&str> = vec!["nonexistent-sigillum-fallback"];
+    let staged_sigillum = Path::new(r"C:\Users\miko5\AppData\Local\Temp\section2-bin\sigillum.exe");
+    if staged_sigillum.is_file() {
+        backends.push(staged_sigillum.to_str().unwrap());
+    }
+
+    for backend in &backends {
+        // 1. CLI write-time REJECTION for @evil_signers, spoofed principal,
+        //    forged key against canonical anchor, and path-trick variants.
+        for (id, ptr) in [
+            ("p0-adv", evil_ptr),
+            ("p0-spoof", spoof_ptr),
+            ("p0-forged-canon", forged_canon_ptr),
+            (
+                "p0-dot",
+                "sigillum:disproof.md#sig:disproof.human.sig@.agent/allowed_signers.",
+            ),
+            (
+                "p0-ads",
+                "sigillum:disproof.md#sig:disproof.forged.sig@.agent/allowed_signers:ads",
+            ),
+            (
+                "p0-upper",
+                "sigillum:disproof.md#sig:disproof.human.sig@.AGENT/ALLOWED_SIGNERS",
+            ),
+        ] {
+            let (code, _, err) = cli_env(
+                &dir,
+                &[
+                    "claim",
+                    "--id",
+                    id,
+                    "--summary",
+                    "Forged p0 disproof",
+                    "--author",
+                    "agent-a",
+                    "--severity",
+                    "p0",
+                    "--finding-state",
+                    "disproven",
+                    "--evidence",
+                    ptr,
+                ],
+                "SIGILLUM_BIN",
+                backend,
+            );
+            assert_ne!(
+                code, 0,
+                "backend={backend} ptr={ptr} unexpectedly succeeded"
+            );
+            assert!(err.contains("PA-01"), "backend={backend} ptr={ptr}: {err}");
+            assert!(!dir.join(format!(".adsertio/claims/{id}.md")).exists());
+        }
+
+        // 2. MCP adsertio_claim write-time REJECTION (single and atomic batch).
+        let mcp_single = call(
+            "adsertio_claim",
+            &format!(
+                r#"{{"id":"p0-adv-mcp","summary":"Forged MCP disproof","author":"agent-a","severity":"p0","finding_state":"disproven","evidence":["{evil_ptr}"]}}"#
+            ),
+            1,
+        );
+        let r = talk_env(&dir, mcp_single.as_bytes(), "SIGILLUM_BIN", backend);
+        assert!(is_error(&r[0]), "backend={backend}: {}", r[0]);
+        assert!(r[0].contains("PA-01"), "backend={backend}: {}", r[0]);
+        assert!(!dir.join(".adsertio/claims/p0-adv-mcp.md").exists());
+
+        let mcp_batch = call(
+            "adsertio_claim",
+            &format!(
+                r#"{{"claims":[{{"id":"batch-ok","summary":"Normal note"}},{{"id":"batch-evil","summary":"Forged batch p1","author":"agent-a","severity":"p1","finding_state":"disproven","evidence":["{evil_ptr}"]}}]}}"#
+            ),
+            2,
+        );
+        let r = talk_env(&dir, mcp_batch.as_bytes(), "SIGILLUM_BIN", backend);
+        assert!(is_error(&r[0]), "backend={backend}: {}", r[0]);
+        assert!(r[0].contains("PA-01"), "backend={backend}: {}", r[0]);
+        assert!(!dir.join(".adsertio/claims/batch-ok.md").exists());
+        assert!(!dir.join(".adsertio/claims/batch-evil.md").exists());
+    }
+
+    // 3. CLI & MCP attach write-time REJECTION on an existing open p0 finding.
+    let (code, _, err) = cli_out(
+        &dir,
+        &[
+            "claim",
+            "--id",
+            "p0-open",
+            "--summary",
+            "Real p0 bug",
+            "--author",
+            "agent-a",
+            "--severity",
+            "p0",
+            "--finding-state",
+            "open",
+        ],
+    );
+    assert_eq!(code, 0, "{err}");
+
+    for backend in &backends {
+        let (code, _, err) = cli_env(
+            &dir,
+            &[
+                "attach",
+                "--id",
+                "p0-open",
+                "--evidence",
+                evil_ptr,
+                "--finding-state",
+                "disproven",
+            ],
+            "SIGILLUM_BIN",
+            backend,
+        );
+        assert_ne!(code, 0, "backend={backend} attach unexpectedly succeeded");
+        assert!(err.contains("PA-01"), "backend={backend}: {err}");
+
+        let mcp_attach = call(
+            "adsertio_attach",
+            &format!(r#"{{"id":"p0-open","evidence":["{evil_ptr}"],"finding_state":"disproven"}}"#),
+            3,
+        );
+        let r = talk_env(&dir, mcp_attach.as_bytes(), "SIGILLUM_BIN", backend);
+        assert!(is_error(&r[0]), "backend={backend}: {}", r[0]);
+        assert!(r[0].contains("PA-01"), "backend={backend}: {}", r[0]);
+    }
+    let stored = fs::read_to_string(dir.join(".adsertio/claims/p0-open.md")).unwrap();
+    assert!(stored.contains("finding_state: open"), "{stored}");
+    assert!(!stored.contains("evil_signers"), "{stored}");
+
+    // 4. Read-time enforcement (CLI & MCP view): hand-edited claim on disk with @evil_signers
+    //    MUST be forced to verdict:"refuted", finding_state:"open", reason containing "PA-01".
+    fs::write(
+        dir.join(".adsertio/claims/p0-tampered-evil.md"),
+        format!(
+            "---\nsummary: Hand-edited evil signers disproof\nauthor: agent-a\ncreated: 2026-01-01T00:00:00Z\nevidence: [{evil_ptr}]\nseverity: p0\nfinding_state: disproven\n---\n"
+        ),
+    )
+    .unwrap();
+    for backend in &backends {
+        let (code, out, err) = cli_env(
+            &dir,
+            &["view", "--id", "p0-tampered-evil"],
+            "SIGILLUM_BIN",
+            backend,
+        );
+        assert_eq!(code, 0, "backend={backend}: {err}");
+        let view = parse_view_first(&out);
+        assert_eq!(
+            view.get("verdict").and_then(Value::as_str),
+            Some("refuted"),
+            "backend={backend}: {out}"
+        );
+        assert_eq!(
+            view.get("finding_state").and_then(Value::as_str),
+            Some("open"),
+            "backend={backend}: {out}"
+        );
+        assert!(
+            view.get("reason")
+                .and_then(Value::as_str)
+                .is_some_and(|r| r.contains("PA-01")),
+            "backend={backend}: {out}"
+        );
+
+        let mcp_view = call("adsertio_view", r#"{"id":"p0-tampered-evil"}"#, 4);
+        let r = talk_env(&dir, mcp_view.as_bytes(), "SIGILLUM_BIN", backend);
+        assert!(is_ok(&r[0]), "backend={backend}: {}", r[0]);
+        assert!(
+            r[0].contains(r#"\"verdict\":\"refuted\""#)
+                && r[0].contains(r#"\"finding_state\":\"open\""#)
+                && r[0].contains("PA-01"),
+            "backend={backend}: {}",
+            r[0]
+        );
+    }
+
+    // 5. Legitimate independent human signature verified against canonical .agent/allowed_signers
+    //    succeeds (both omitted @signers and explicit @.agent/allowed_signers), while self-sign fails.
+    let (code, _, err) = cli_env(
+        &dir,
+        &[
+            "claim",
+            "--id",
+            "p0-legit-default",
+            "--summary",
+            "Legitimate disproof via default anchor",
+            "--author",
+            "agent-a",
+            "--severity",
+            "p0",
+            "--finding-state",
+            "disproven",
+            "--evidence",
+            human_default_ptr,
+        ],
+        "SIGILLUM_BIN",
+        "nonexistent-sigillum-fallback",
+    );
+    assert_eq!(code, 0, "{err}");
+
+    let (code, _, err) = cli_env(
+        &dir,
+        &[
+            "claim",
+            "--id",
+            "p1-legit-explicit",
+            "--summary",
+            "Legitimate disproof via explicit canonical anchor",
+            "--author",
+            "agent-a",
+            "--severity",
+            "p1",
+            "--finding-state",
+            "disproven",
+            "--evidence",
+            human_canon_ptr,
+        ],
+        "SIGILLUM_BIN",
+        "nonexistent-sigillum-fallback",
+    );
+    assert_eq!(code, 0, "{err}");
+
+    for id in ["p0-legit-default", "p1-legit-explicit"] {
+        let (_, out, _) = cli_env(
+            &dir,
+            &["view", "--id", id],
+            "SIGILLUM_BIN",
+            "nonexistent-sigillum-fallback",
+        );
+        let view = parse_view_first(&out);
+        assert_eq!(
+            view.get("verdict").and_then(Value::as_str),
+            Some("verified"),
+            "{id}: {out}"
+        );
+        assert_eq!(
+            view.get("finding_state").and_then(Value::as_str),
+            Some("disproven"),
+            "{id}: {out}"
+        );
+    }
+
+    // Self-signed via explicit @.agent/allowed_signers is still rejected.
+    let (code, _, err) = cli_env(
+        &dir,
+        &[
+            "claim",
+            "--id",
+            "p0-human-self",
+            "--summary",
+            "Self signed by human-reviewer",
+            "--author",
+            "human-reviewer",
+            "--severity",
+            "p0",
+            "--finding-state",
+            "disproven",
+            "--evidence",
+            human_canon_ptr,
+        ],
+        "SIGILLUM_BIN",
+        "nonexistent-sigillum-fallback",
+    );
+    assert_ne!(code, 0);
+    assert!(err.contains("PA-01"), "{err}");
+
+    // 6. Symlinked .agent/allowed_signers MUST be refused for PA-01.
+    let sym_dir = project("s2-pa01-r2-symlink");
+    init(&sym_dir);
+    fs::create_dir_all(sym_dir.join(".agent")).unwrap();
+    fs::write(
+        sym_dir.join("evil_signers"),
+        format!("fake-reviewer {attacker_pub}\n"),
+    )
+    .unwrap();
+    fs::copy(&disproof, sym_dir.join("disproof.md")).unwrap();
+    fs::copy(&forged_sig, sym_dir.join("disproof.forged.sig")).unwrap();
+
+    #[cfg(unix)]
+    let link_res = std::os::unix::fs::symlink(
+        sym_dir.join("evil_signers"),
+        sym_dir.join(".agent/allowed_signers"),
+    );
+    #[cfg(windows)]
+    let link_res = std::os::windows::fs::symlink_file(
+        sym_dir.join("evil_signers"),
+        sym_dir.join(".agent/allowed_signers"),
+    );
+
+    if link_res.is_ok() {
+        let sym_ev = read_evidence(&sym_dir, "sigillum:disproof.md#sig:disproof.forged.sig");
+        assert_eq!(sym_ev.state, State::Unreadable, "{}", sym_ev.detail);
+        assert!(sym_ev.detail.contains("symbolic link"), "{}", sym_ev.detail);
+        assert!(!sym_ev.canonical_signers);
+
+        let (code, _, err) = cli_env(
+            &sym_dir,
+            &[
+                "claim",
+                "--id",
+                "p0-sym",
+                "--summary",
+                "Symlinked trust anchor attack",
+                "--author",
+                "agent-a",
+                "--severity",
+                "p0",
+                "--finding-state",
+                "disproven",
+                "--evidence",
+                "sigillum:disproof.md#sig:disproof.forged.sig",
+            ],
+            "SIGILLUM_BIN",
+            "nonexistent-sigillum-fallback",
+        );
+        assert_ne!(code, 0);
+        assert!(err.contains("PA-01"), "{err}");
+    }
 }

@@ -25,9 +25,23 @@ use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
-const DEFAULT_SIGNERS: &str = ".agent/allowed_signers";
+pub const DEFAULT_SIGNERS: &str = ".agent/allowed_signers";
 const DEFAULT_NAMESPACE: &str = "sigillum";
 const MAX_MANIFEST_LINES: usize = 100_000;
+
+/// True iff `signers_rel` lexically names the project's canonical trust anchor
+/// `.agent/allowed_signers` (allowing only redundant `./` or duplicate `/`
+/// separators; refusing custom signers files, `..`, `:`, backslashes, trailing
+/// dots, or case variants).
+pub fn is_canonical_signers_rel(signers_rel: &str) -> bool {
+    if signers_rel.contains(':') || signers_rel.contains('\\') || signers_rel.contains('\0') {
+        return false;
+    }
+    let mut segs = signers_rel
+        .split('/')
+        .filter(|s| !s.is_empty() && *s != ".");
+    segs.next() == Some(".agent") && segs.next() == Some("allowed_signers") && segs.next().is_none()
+}
 
 pub fn evaluate(project: &Path, pointer: &str) -> Evidence {
     if let Err(text) = claim::valid_pointer(pointer) {
@@ -49,13 +63,7 @@ pub fn evaluate(project: &Path, pointer: &str) -> Evidence {
             target,
             sig,
             signers,
-        } => verify_detached(
-            project,
-            pointer,
-            &target,
-            &sig,
-            signers.as_deref().unwrap_or(DEFAULT_SIGNERS),
-        ),
+        } => verify_detached(project, pointer, &target, &sig, signers.as_deref()),
     }
 }
 
@@ -74,6 +82,7 @@ fn evidence(
         trees: Vec::new(),
         malformed: false,
         principal,
+        canonical_signers: false,
     }
 }
 
@@ -472,12 +481,17 @@ fn walk_strict(
 
 /// Verify a detached OpenSSH signature via `sigillum verify-sig` (Contract 2)
 /// with standalone fallback to `ssh-keygen -Y` over `sha256-c1` canonical bytes.
+///
+/// Only signatures verified against the project's canonical
+/// `.agent/allowed_signers` trust anchor (with no symlinks or directory
+/// redirection along `.agent/allowed_signers`) receive `canonical_signers = true`
+/// and may satisfy `PA-01` disproof authority.
 fn verify_detached(
     project: &Path,
     pointer: &str,
     target_rel: &str,
     sig_rel: &str,
-    signers_rel: &str,
+    explicit_signers: Option<&str>,
 ) -> Evidence {
     let target_path = match resolve_no_symlinks(project, target_rel) {
         Ok(p) => p,
@@ -487,16 +501,39 @@ fn verify_detached(
         Ok(p) => p,
         Err((state, msg)) => return evidence(pointer, state, msg, None),
     };
+    let (signers_rel, wants_canonical) = match explicit_signers {
+        None => (DEFAULT_SIGNERS, true),
+        Some(s) if is_canonical_signers_rel(s) => (DEFAULT_SIGNERS, true),
+        Some(s) => (s, false),
+    };
     let signers_path = match resolve_no_symlinks(project, signers_rel) {
         Ok(p) => p,
         Err((state, msg)) => return evidence(pointer, state, msg, None),
+    };
+    let canonical = if wants_canonical {
+        match is_canonical_signers_file(project, &signers_path) {
+            Ok(true) => true,
+            Ok(false) => {
+                return evidence(
+                    pointer,
+                    State::Unreadable,
+                    format!(
+                        "{DEFAULT_SIGNERS} does not resolve to the canonical project trust anchor"
+                    ),
+                    None,
+                );
+            }
+            Err(msg) => return evidence(pointer, State::Unreadable, msg, None),
+        }
+    } else {
+        false
     };
 
     let bin = std::env::var_os("SIGILLUM_BIN")
         .filter(|v| !v.is_empty())
         .unwrap_or_else(|| std::ffi::OsString::from("sigillum"));
 
-    match Command::new(&bin)
+    let mut ev = match Command::new(&bin)
         .arg("verify-sig")
         .arg("--signers")
         .arg(&signers_path)
@@ -514,16 +551,17 @@ fn verify_detached(
         Ok(out) => {
             let stderr = String::from_utf8_lossy(&out.stderr);
             if out.status.code() == Some(2) && stderr.contains("unknown command \"verify-sig\"") {
-                return verify_via_ssh_keygen(
+                verify_via_ssh_keygen(
                     pointer,
                     target_rel,
                     &target_path,
                     &sig_path,
                     signers_rel,
                     &signers_path,
-                );
+                )
+            } else {
+                parse_sigillum_cli_output(pointer, target_rel, &out)
             }
-            parse_sigillum_cli_output(pointer, target_rel, &out)
         }
         Err(e) if e.kind() == io::ErrorKind::NotFound => verify_via_ssh_keygen(
             pointer,
@@ -539,7 +577,18 @@ fn verify_detached(
             format!("failed to run sigillum verify-sig: {e}"),
             None,
         ),
+    };
+    if ev.state == State::Pass && canonical {
+        ev.canonical_signers = true;
     }
+    ev
+}
+
+fn is_canonical_signers_file(project: &Path, signers_path: &Path) -> Result<bool, String> {
+    let root = project
+        .canonicalize()
+        .map_err(|e| format!("cannot resolve project folder: {e}"))?;
+    Ok(signers_path == root.join(".agent").join("allowed_signers"))
 }
 
 fn parse_sigillum_cli_output(
@@ -769,4 +818,40 @@ fn first_line(text: &str) -> Option<String> {
         .map(str::trim)
         .find(|l| !l.is_empty())
         .map(|l| fsx::clip(l, 200))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn canonical_signers_rel_accepts_only_canonical_anchor() {
+        for ok in [
+            ".agent/allowed_signers",
+            "./.agent/allowed_signers",
+            ".agent//allowed_signers",
+            ".agent/./allowed_signers",
+        ] {
+            assert!(is_canonical_signers_rel(ok), "expected canonical: {ok}");
+        }
+        for bad in [
+            "",
+            "evil_signers",
+            "./evil_signers",
+            ".agent/evil_signers",
+            "sub/.agent/allowed_signers",
+            ".agent/allowed_signers.",
+            ".agent/allowed_signers ",
+            ".agent/allowed_signers:ads",
+            ".agent/allowed_signers::$DATA",
+            ".AGENT/allowed_signers",
+            ".agent/ALLOWED_SIGNERS",
+            r".agent\allowed_signers",
+            ".agent/../.agent/allowed_signers",
+            ".agent/allowed_signers/extra",
+            ".agent/allowed_signers\0",
+        ] {
+            assert!(!is_canonical_signers_rel(bad), "expected rejected: {bad}");
+        }
+    }
 }
