@@ -1,5 +1,19 @@
 # Changelog
 
+## 1.7.0 (2026-12-14)
+
+Section 2 evolution: `sigillum:` and `attestation:` evidence adapters, PA-01 trust-anchor lock, PA-05 Round-2 finding states, `--staged` pre-commit freshness mode, Probatio `run.json` provenance freshness, Rule 5 claim stamps, and Antigravity (AGY) hook support. Same claim file layout; older stores need no migration.
+
+- **`sigillum:` adapter (`src/sigillum_ev.rs`) & frozen `src/sigillum_core.rs`:** Evaluates `sigillum:<file>@<stamp>` (`sha256-c1:` / `sha256:`), `sigillum:file:<manifest>@<stamp>[#strict]` (verifying manifest stamp, every listed file, and failing closed on unlisted regular files under `#strict`), and `sigillum:<target>#sig:<sig>[@<signers>]` (detached OpenSSH signature over `sha256-c1` canonical bytes via `sigillum verify-sig` or `ssh-keygen -Y`, refusing symlinks and failing closed when tools are unavailable). `tests/sigillum_copy.rs` verifies the frozen verbatim Sigillum core against `tests/sigillum/core-stamps.txt` and `vectors.json`.
+- **Generic `attestation:` JSON adapter (`src/attestation.rs`):** Evaluates `attestation:<json-path>[#<gate>]`, enforcing denominator honesty (`exit_code`, `scanned_file_count`, `skipped_file_count`, `skipped_rule_count`, `skipped_test_count`, `executed_test_count`, `expected_test_count`), Contract 1 uniform 5-state `tool_ledger` (`PASS`, `FAIL`, `NOT_INSTALLED`, `UNSUPPORTED_ENV`, `NOT_RUN`), and optional provenance (`git_commit`, `git_tree`, `timestamp`).
+- **PA-01 Trust-Anchor Lock (`src/verdict.rs`, `src/sigillum_ev.rs`):** Claims accept optional `severity` (`p0` | `p1` | `p2`) and `finding_state` (`open` | `resolved` | `partial` | `regressed` | `disproven`). Blocking findings (`p0`/`p1`) cannot be marked `disproven` at write-time or view-time without either a fresh passing mechanical probe (`trammel:`, `chisel:`, `probatio:`, `attestation:`) or a fresh passing detached `sigillum:` signature verified strictly against the canonical `.agent/allowed_signers` trust anchor (no custom `@<signers>` override, no symlinks) whose verified signer `principal` differs from `claim.author`. Unauthorized `disproven` claims on disk downgrade on `view` to `verdict: refuted`, `finding_state: open`. `relatum:` notes alone never unlock `disproven`.
+- **PA-05 Round-2 Finding States (`src/verdict.rs`, `src/tools.rs`):** `regressed` forces `verdict: refuted`; `open` and `partial` cap `verified` to `unverified`. `adsertio attach` / `adsertio_attach` now update `finding_state` (single or batch `items`).
+- **Pre-commit `--staged` / `staged: true` freshness (`src/fresh.rs`):** `adsertio view --staged` (MCP `adsertio_view {staged: true}`) verifies every passing evidence item's recorded git tree against `git --no-optional-locks write-tree` (allowing tool-state-only diffs); evidence without a recorded tree becomes `stale`.
+- **Probatio `run.json` provenance (`src/probatio.rs`):** Reads Contract 3 provenance (`git_commit`, `git_tree`, `timestamp`) from Probatio 0.13.0+ `run.json` for commit, tree, and `--staged` freshness while keeping legacy `run.json` files backwards compatible.
+- **Sigillum WIRING Rule 5 claim stamps & forward-compatible frontmatter (`src/claim.rs`):** Written claims carry `stamp: sha256-c1:...`; post-write tampering sets `drifted: true` in `view`; well-formed unknown frontmatter keys round-trip verbatim in file order on rewrite.
+- **Antigravity (AGY) hooks (`src/hook.rs`):** Added `adsertio hook --host agy` and `adsertio view --wrap agy`.
+- **Universal `--no-optional-locks`:** All git freshness subprocesses pass `--no-optional-locks`. MCP tool budget stays `<= 4,000` bytes (`tools`) and `< 500` bytes (`instructions`) across all 6 tools (`tests/tool_budget.rs`).
+
 ## 1.6.0 (2026-11-29)
 
 Same claim format. Set-up, stores that moved, hand-backs and predictions.
