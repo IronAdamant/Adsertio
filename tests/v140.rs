@@ -161,7 +161,9 @@ fn committing_the_claims_and_the_store_too_keeps_it_fresh() {
         "{detail}"
     );
     assert!(
-        detail.contains("only under .adsertio, .chisel, .trammel or .probatio"),
+        detail.contains(
+            "only under .adsertio, .chisel, .trammel, .probatio, .libellus or .swarmnotes"
+        ),
         "{detail}"
     );
 }

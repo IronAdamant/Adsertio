@@ -236,10 +236,91 @@ pub fn write_atomic(dest: &Path, bytes: &[u8], overwrite: bool) -> Result<(), St
             Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
                 return Err(format!("{} already exists", dest.display()));
             }
+            Err(e)
+                if matches!(
+                    e.kind(),
+                    std::io::ErrorKind::PermissionDenied | std::io::ErrorKind::Unsupported
+                ) =>
+            {
+                link_fallback(&tmp, dest, bytes, &mut guard)?;
+            }
             Err(e) => return Err(format!("cannot create {}: {e}", dest.display())),
         }
     }
     Ok(())
+}
+
+/// Create-only fallback when `hard_link` is blocked (e.g., restricted Windows
+/// sandboxes or filesystems without hard links). On Windows, `MoveFileExW`
+/// with flags `0` atomically moves the synced temp file and fails if `dest`
+/// already exists.
+#[cfg(windows)]
+fn link_fallback(
+    tmp: &Path,
+    dest: &Path,
+    _bytes: &[u8],
+    guard: &mut TempGuard,
+) -> Result<(), String> {
+    use std::os::windows::ffi::OsStrExt;
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn MoveFileExW(existing: *const u16, new: *const u16, flags: u32) -> i32;
+    }
+    let wide = |p: &Path| -> Vec<u16> {
+        p.as_os_str()
+            .encode_wide()
+            .chain(std::iter::once(0))
+            .collect()
+    };
+    let from = wide(tmp);
+    let to = wide(dest);
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
+    let mut pause = std::time::Duration::from_millis(2);
+    loop {
+        // SAFETY: `from` and `to` are NUL-terminated UTF-16 paths; flags = 0
+        // refuses to replace an existing destination.
+        if unsafe { MoveFileExW(from.as_ptr(), to.as_ptr(), 0) } != 0 {
+            guard.armed = false;
+            return Ok(());
+        }
+        let e = std::io::Error::last_os_error();
+        if e.kind() == std::io::ErrorKind::AlreadyExists {
+            return Err(format!("{} already exists", dest.display()));
+        }
+        if e.raw_os_error() == Some(32) && std::time::Instant::now() < deadline {
+            std::thread::sleep(pause);
+            pause = (pause * 2).min(std::time::Duration::from_millis(50));
+            continue;
+        }
+        return Err(format!("cannot create {}: {e}", dest.display()));
+    }
+}
+
+#[cfg(not(windows))]
+fn link_fallback(
+    _tmp: &Path,
+    dest: &Path,
+    bytes: &[u8],
+    _guard: &mut TempGuard,
+) -> Result<(), String> {
+    match fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(dest)
+    {
+        Ok(mut f) => {
+            restrict(dest, false);
+            f.write_all(bytes)
+                .map_err(|e| format!("cannot write {}: {e}", dest.display()))?;
+            f.sync_all()
+                .map_err(|e| format!("cannot sync {}: {e}", dest.display()))?;
+            Ok(())
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
+            Err(format!("{} already exists", dest.display()))
+        }
+        Err(e) => Err(format!("cannot create {}: {e}", dest.display())),
+    }
 }
 
 /// Create a folder (and parents) readable only by the current user on Unix.

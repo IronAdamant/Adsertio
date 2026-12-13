@@ -15,10 +15,10 @@ const HELP: &str = r#"adsertio: one verified-or-unverified view per claim
 USAGE
   adsertio init                       create .adsertio/ in this folder
   adsertio claim --claims JSON | --claims-file PATH    several claims at once (preferred)
-  adsertio claim --summary S [--evidence tool:path[#selector]]... [--author A] [--body B] [--id I] [--tags T]...
+  adsertio claim --summary S [--evidence tool:path[#selector]]... [--author A] [--body B] [--id I] [--tags T]... [--severity p0|p1|p2] [--finding-state open|resolved|partial|regressed|disproven]
   adsertio attach --items JSON | --items-file PATH     several claims at once
-  adsertio attach --id I --evidence tool:path[#selector]...
-  adsertio view [--id I] [--verdict verified|refuted|unverified] [--states S]... [--compact] [--limit N] [--offset N] [--after CURSOR] [--wrap cursor|claude-subagent|agy] [--if-store]
+  adsertio attach --id I [--evidence tool:path[#selector]]... [--finding-state S]
+  adsertio view [--id I] [--verdict verified|refuted|unverified] [--states S]... [--compact] [--staged] [--limit N] [--offset N] [--after CURSOR] [--wrap cursor|claude-subagent|agy] [--if-store]
   adsertio ls [--limit N] [--offset N]
   adsertio guide
   adsertio check                      read every claim; fail on any damage
@@ -38,7 +38,7 @@ claim: [{"summary":"...","evidence":["chisel:.chisel/store#test:t1"]}].
 quoting JSON differs between cmd, PowerShell and Git Bash, write the array to
 a file and pass --claims-file or --items-file.
 
-Evidence tools: trammel, chisel, probatio, relatum. Output is JSON; the exit code is 1 on
+Evidence tools: trammel, chisel, probatio, relatum, sigillum, attestation. Output is JSON; the exit code is 1 on
 any error, 2 on a usage error (an unknown command or flag, a repeated flag, a
 missing or bad value). doctor exits 1 when a check fails."#;
 

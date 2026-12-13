@@ -199,8 +199,26 @@ fn writable_check(dir: &Path) -> Check {
 
 fn claims_check(store: &Store) -> Check {
     match crate::tools::claim_problems(store, false, true) {
-        Ok(found) if found.problems.is_empty() => {
+        Ok(found) if found.problems.is_empty() && found.warnings.is_empty() => {
             Check::pass("claims", format!("{} claims, none damaged", found.claims))
+        }
+        Ok(found) if found.problems.is_empty() => {
+            let shown: Vec<&str> = found.warnings.iter().take(5).map(String::as_str).collect();
+            let more = found.warnings.len().saturating_sub(shown.len());
+            let tail = if more > 0 {
+                format!(" (and {more} more)")
+            } else {
+                String::new()
+            };
+            Check::pass(
+                "claims",
+                format!(
+                    "{} claims, none damaged; {} warning(s): {}{tail}",
+                    found.claims,
+                    found.warnings.len(),
+                    shown.join("; ")
+                ),
+            )
         }
         Ok(found) => {
             let shown: Vec<&str> = found.problems.iter().take(5).map(String::as_str).collect();

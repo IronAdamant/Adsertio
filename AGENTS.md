@@ -48,8 +48,9 @@ cargo build --release --locked
   and the network file system probe, std only, shared with Libellus.
 - `src/lock.rs` shared locks on Trammel's and Chisel's lock files.
   `src/read.rs` snapshots, the journal, compact tables.
-- `src/trammel.rs`, `src/chisel.rs`, `src/probatio.rs`, `src/relatum.rs` the
-  adapters. `src/selector.rs` the selector grammar, defined once: the
+- `src/trammel.rs`, `src/chisel.rs`, `src/probatio.rs`, `src/relatum.rs`,
+  `src/sigillum_ev.rs`, `src/attestation.rs` the adapters. `src/sigillum_core.rs`
+  the frozen Sigillum core copy. `src/selector.rs` the selector grammar, defined once: the
   adapters parse with it and claim and attach refuse a bad shape with it.
 - `src/trammel_idx.rs`, `src/chisel_idx.rs` one index per snapshot per call.
 - `src/paging.rs` view pages and the `after` cursor.
@@ -69,7 +70,7 @@ cargo build --release --locked
   `tests/load.rs`, `tests/fixes.rs`, `tests/perf.rs`, `tests/ux.rs`,
   `tests/review3.rs`, `tests/review4.rs`, `tests/review5.rs`,
   `tests/v130.rs`, `tests/v140.rs`, `tests/oslock.rs`, `tests/pointer_shapes.rs`, `tests/tool_budget.rs`,
-  `tests/zero_deps.rs`:
+  `tests/sigillum_copy.rs`, `tests/section2.rs`, `tests/zero_deps.rs`:
   the failure modes the design avoids. Keep them passing. `tests/common/mod.rs`
   holds shared helpers. Fixtures in `tests/fixtures/probatio/real` and
   `tests/fixtures/chisel/real-*` were written by the real tools; prefer that

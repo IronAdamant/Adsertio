@@ -63,6 +63,8 @@ pub struct Evidence {
     pub trees: Vec<Option<String>>,
     /// The evidence named a timestamp or commit that is not a usable value.
     pub malformed: bool,
+    /// Verified signer principal for a detached `sigillum:` signature.
+    pub principal: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -103,6 +105,7 @@ pub fn read_evidence(project: &Path, pointer: &str) -> Evidence {
         commits: Vec::new(),
         trees: Vec::new(),
         malformed: false,
+        principal: None,
     };
     if let Err(e) = claim::valid_pointer(pointer) {
         return mk(State::Unreadable, e);
@@ -119,6 +122,12 @@ pub fn read_evidence(project: &Path, pointer: &str) -> Evidence {
     }
     if tool == "relatum" {
         return crate::relatum::evaluate(project, pointer);
+    }
+    if tool == "sigillum" {
+        return crate::sigillum_ev::evaluate(project, pointer);
+    }
+    if tool == "attestation" {
+        return crate::attestation::evaluate(project, pointer);
     }
     let file = match fsx::project_file(project, path) {
         Ok(f) => f,
@@ -166,52 +175,152 @@ pub fn read_evidence(project: &Path, pointer: &str) -> Evidence {
     )
 }
 
+pub const PA01_REASON: &str = "PA-01 violation: blocking p0/p1 finding cannot be disproven without a fresh passing mechanical probe (trammel, chisel, probatio, or attestation) or an independent detached sigillum signature (principal != author)";
+
+/// True when `evidence` (already evaluated and freshness-checked) carries
+/// PA-01 disproof authority for a blocking (`p0`/`p1`) finding:
+/// 1. A fresh `State::Pass` mechanical probe (`trammel:`, `chisel:`,
+///    `probatio:`, or `attestation:`), OR
+/// 2. A fresh `State::Pass` detached `sigillum:` signature whose verified
+///    signer `principal` differs from `claim.author`.
+///
+/// A `relatum:` note alone never unlocks `disproven`.
+pub fn has_disproof_authority(claim: &Claim, evidence: &[Evidence]) -> bool {
+    evidence.iter().any(|ev| {
+        if ev.state != State::Pass {
+            return false;
+        }
+        let (tool, _, _) = crate::selector::split(&ev.pointer);
+        match tool {
+            "trammel" | "chisel" | "probatio" | "attestation" => true,
+            "sigillum" => ev
+                .principal
+                .as_deref()
+                .is_some_and(|who| !who.is_empty() && who != claim.author),
+            _ => false,
+        }
+    })
+}
+
+/// Write-time PA-01 gate for `adsertio_claim` and `adsertio_attach`.
+pub fn check_disproof_authority(project: &Path, claim: &Claim) -> Result<(), String> {
+    if !claim.is_blocking_finding() || claim.finding_state.as_deref() != Some("disproven") {
+        return Ok(());
+    }
+    let ok = crate::cache::with_cache(|| {
+        let mut evidence: Vec<Evidence> = claim
+            .evidence
+            .iter()
+            .map(|p| read_evidence(project, p))
+            .collect();
+        for item in &mut evidence {
+            crate::fresh::apply(project, &claim.created, item);
+        }
+        has_disproof_authority(claim, &evidence)
+    });
+    if ok {
+        Ok(())
+    } else {
+        Err(PA01_REASON.to_string())
+    }
+}
+
 pub struct View {
     pub verdict: Verdict,
     pub evidence: Vec<Evidence>,
+    pub finding_state: Option<String>,
+    pub reason: Option<String>,
 }
 
 pub fn view(project: &Path, claim: &Claim) -> View {
+    view_with_mode(project, claim, false)
+}
+
+pub fn view_with_mode(project: &Path, claim: &Claim, staged: bool) -> View {
     let mut evidence: Vec<Evidence> = claim
         .evidence
         .iter()
         .map(|p| read_evidence(project, p))
         .collect();
     for item in &mut evidence {
-        crate::fresh::apply(project, &claim.created, item);
+        crate::fresh::apply_with_mode(project, &claim.created, item, staged);
     }
     let states: Vec<State> = evidence.iter().map(|e| e.state).collect();
+    let mut verdict = combine(&states);
+    let mut finding_state = claim.finding_state.clone();
+    let mut reason = None;
+    if claim.is_blocking_finding() && claim.finding_state.as_deref() == Some("disproven") {
+        if !has_disproof_authority(claim, &evidence) {
+            verdict = Verdict::Refuted;
+            finding_state = Some("open".to_string());
+            reason = Some(PA01_REASON.to_string());
+        }
+    } else if claim.is_finding() {
+        match claim.finding_state.as_deref() {
+            Some("regressed") => {
+                verdict = Verdict::Refuted;
+                reason = Some("PA-05: finding regressed".to_string());
+            }
+            Some("open" | "partial") => {
+                if verdict == Verdict::Verified {
+                    verdict = Verdict::Unverified;
+                }
+            }
+            _ => {}
+        }
+    }
     View {
-        verdict: combine(&states),
+        verdict,
         evidence,
+        finding_state,
+        reason,
     }
 }
 
 impl View {
     pub fn to_value(&self, claim: &Claim, compact: bool) -> Value {
-        Value::obj(vec![
+        let mut fields = vec![
             ("id", Value::str(&claim.id)),
             ("summary", Value::str(&claim.summary)),
             ("verdict", Value::str(self.verdict.name())),
-            (
-                "evidence",
-                Value::Array(
-                    self.evidence
-                        .iter()
-                        .map(|e| {
-                            let mut fields = vec![
-                                ("pointer", Value::str(&e.pointer)),
-                                ("state", Value::str(e.state.name())),
-                            ];
-                            if !compact {
-                                fields.push(("detail", Value::str(&e.detail)));
-                            }
-                            Value::obj(fields)
-                        })
-                        .collect(),
-                ),
+        ];
+        if let Some(sev) = &claim.severity {
+            fields.push(("severity", Value::str(sev)));
+        }
+        if let Some(fs) = &self.finding_state {
+            fields.push(("finding_state", Value::str(fs)));
+        }
+        if let Some(reason) = &self.reason {
+            fields.push(("reason", Value::str(reason)));
+        }
+        if let Some(stamp) = &claim.stamp {
+            fields.push(("stamp", Value::str(stamp)));
+        }
+        if claim.drifted {
+            fields.push(("drifted", Value::Bool(true)));
+        }
+        fields.push((
+            "evidence",
+            Value::Array(
+                self.evidence
+                    .iter()
+                    .map(|e| {
+                        let mut item = vec![
+                            ("pointer", Value::str(&e.pointer)),
+                            ("state", Value::str(e.state.name())),
+                        ];
+                        if let Some(who) = &e.principal {
+                            item.push(("principal", Value::str(who)));
+                        }
+                        if !compact {
+                            item.push(("detail", Value::str(&e.detail)));
+                        }
+                        Value::obj(item)
+                    })
+                    .collect(),
             ),
-        ])
+        ));
+        Value::obj(fields)
     }
 }
 

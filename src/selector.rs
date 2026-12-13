@@ -37,6 +37,28 @@ pub enum Probatio {
     Ledger,
 }
 
+/// A Sigillum pointer shape.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Sigillum {
+    /// `sigillum:file:<manifest>@<stamp>[#strict]`
+    Manifest {
+        manifest: String,
+        stamp: crate::sigillum_core::Stamp,
+        strict: bool,
+    },
+    /// `sigillum:<file>@<stamp>`
+    File {
+        path: String,
+        stamp: crate::sigillum_core::Stamp,
+    },
+    /// `sigillum:<target>#sig:<sig>[@<signers>]`
+    DetachedSig {
+        target: String,
+        sig: String,
+        signers: Option<String>,
+    },
+}
+
 /// Every accepted pointer shape, as `adsertio_guide` lists them.
 pub const SHAPES: &[&str] = &[
     "trammel:.trammel/store#plan-<id>/step-<id>",
@@ -51,6 +73,13 @@ pub const SHAPES: &[&str] = &[
     "probatio:<out-dir>#mutant:<id>",
     "probatio:<out-dir>#ledger",
     "relatum:.swarmnotes#<note-id>",
+    "sigillum:file:<manifest>@<stamp>",
+    "sigillum:file:<manifest>@<stamp>#strict",
+    "sigillum:<path>@<stamp>",
+    "sigillum:<path>#sig:<sig>",
+    "sigillum:<path>#sig:<sig>@<signers>",
+    "attestation:<json>",
+    "attestation:<json>#<gate>",
 ];
 
 /// The expected shape for each tool, as a write error states it.
@@ -59,6 +88,8 @@ fn expected(tool: &str) -> &'static str {
         "trammel" => "trammel:<store>#plan-<id>/step-<id>, #plan-<id>, #constraint-<id> or #failure-<id> (ids are numbers), such as trammel:.trammel/store#plan-1/step-2",
         "chisel" => "chisel:<store>#test:<test_id> or chisel:<store>#file:<path>, such as chisel:.chisel/store#test:tests/a.rs:t1",
         "probatio" => "probatio:<out-dir>, or with #survivors, #mutant:<id> or #ledger",
+        "sigillum" => "sigillum:file:<manifest>@<stamp>[#strict], sigillum:<file>@<stamp>, or sigillum:<target>#sig:<sig>[@<signers>]",
+        "attestation" => "attestation:<json-path> or attestation:<json-path>#<gate>",
         _ => "relatum:<store folder>#<note-id>",
     }
 }
@@ -193,6 +224,96 @@ pub fn note_id(id: &str) -> bool {
     !id.is_empty() && id.split('/').all(note_segment)
 }
 
+/// Parse a `sigillum:` pointer's path and optional `#selector`.
+pub fn sigillum(path: &str, selector: Option<&str>) -> Result<Sigillum, String> {
+    if let Some(rest) = path.strip_prefix("file:") {
+        let Some((manifest, stamp_str)) = rest.rsplit_once('@') else {
+            return Err("manifest pointer must end with @<stamp>".into());
+        };
+        check_rel_subpath(manifest, "manifest path")?;
+        let stamp = crate::sigillum_core::Stamp::parse(stamp_str)
+            .map_err(|e| format!("invalid sigillum stamp: {e}"))?;
+        let strict = match selector {
+            None => false,
+            Some("strict") => true,
+            Some(other) => {
+                return Err(format!(
+                    "unknown sigillum manifest selector \"{}\"",
+                    fsx::clip(other, 60)
+                ));
+            }
+        };
+        return Ok(Sigillum::Manifest {
+            manifest: manifest.to_string(),
+            stamp,
+            strict,
+        });
+    }
+    if let Some(sel) = selector {
+        if let Some(rest) = sel.strip_prefix("sig:") {
+            check_rel_subpath(path, "target path")?;
+            let (sig, signers) = match rest.split_once('@') {
+                Some((sig, signers)) => {
+                    check_rel_subpath(signers, "signers path")?;
+                    (sig, Some(signers.to_string()))
+                }
+                None => (rest, None),
+            };
+            check_rel_subpath(sig, "signature path")?;
+            return Ok(Sigillum::DetachedSig {
+                target: path.to_string(),
+                sig: sig.to_string(),
+                signers,
+            });
+        }
+        return Err(format!(
+            "unknown sigillum selector \"{}\"",
+            fsx::clip(sel, 60)
+        ));
+    }
+    let Some((file_path, stamp_str)) = path.rsplit_once('@') else {
+        return Err("sigillum pointer requires @<stamp> or #sig:<sig-path>".into());
+    };
+    check_rel_subpath(file_path, "file path")?;
+    let stamp = crate::sigillum_core::Stamp::parse(stamp_str)
+        .map_err(|e| format!("invalid sigillum stamp: {e}"))?;
+    Ok(Sigillum::File {
+        path: file_path.to_string(),
+        stamp,
+    })
+}
+
+fn check_rel_subpath(path: &str, label: &str) -> Result<(), String> {
+    if path.is_empty() {
+        return Err(format!("{label} is empty"));
+    }
+    if let Some(why) = claim::pointer_path_problem(path) {
+        return Err(format!("{label} \"{}\" {why}", fsx::clip(path, 60)));
+    }
+    Ok(())
+}
+
+/// Parse an optional `#<gate>` selector on `attestation:<json>[#<gate>]`.
+pub fn attestation(selector: Option<&str>) -> Result<Option<String>, String> {
+    let Some(gate) = selector else {
+        return Ok(None);
+    };
+    if gate.is_empty() {
+        return Err("attestation gate name after # is empty".into());
+    }
+    if gate.len() > 120
+        || !gate
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.' | b':'))
+    {
+        return Err(format!(
+            "invalid attestation gate \"{}\"",
+            fsx::clip(gate, 60)
+        ));
+    }
+    Ok(Some(gate.to_string()))
+}
+
 /// The write-time check: the path rules of [`claim::valid_pointer`], then the
 /// selector's shape for that tool. A Relatum path must name the store folder,
 /// so one ending in `.md` is refused. The error is one line: the pointer,
@@ -209,6 +330,8 @@ pub fn check(pointer: &str) -> Result<(), String> {
         "probatio" => probatio(sel).err(),
         "relatum" if note_file => Some("the path names a note file, not the store folder".into()),
         "relatum" => relatum(sel).err(),
+        "sigillum" => sigillum(path, selector).err(),
+        "attestation" => attestation(selector).err(),
         _ => None,
     };
     let Some(why) = refused else {
@@ -298,13 +421,21 @@ mod tests {
 
     #[test]
     fn every_guide_shape_is_accepted() {
+        let sample_stamp =
+            "sha256-c1:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
         for shape in SHAPES {
             let real = shape
                 .replace("<id>", "1")
                 .replace("<test_id>", "tests/a.rs:t1")
                 .replace("<path>", "src/a.rs")
                 .replace("<out-dir>", ".probatio/run")
-                .replace("<note-id>", "net/retry");
+                .replace("<note-id>", "net/retry")
+                .replace("<manifest>", "deliverables.manifest")
+                .replace("<stamp>", sample_stamp)
+                .replace("<sig>", "src/a.rs.sig")
+                .replace("<signers>", ".agent/allowed_signers")
+                .replace("<json>", "reports/gate.json")
+                .replace("<gate>", "unit-tests");
             assert!(check(&real).is_ok(), "{real}: {:?}", check(&real));
         }
     }

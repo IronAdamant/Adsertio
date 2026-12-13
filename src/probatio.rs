@@ -83,6 +83,38 @@ fn evidence(pointer: &str, state: State, detail: impl Into<String>) -> Evidence 
         commits: Vec::new(),
         trees: Vec::new(),
         malformed: false,
+        principal: None,
+    }
+}
+
+/// Extract optional Contract 3 provenance (`git_commit`, `git_tree`,
+/// `timestamp`) from `<rel>/run.json`. Legacy `run.json` files omitting these
+/// keys leave `commits`/`trees`/`at` empty for backwards compatibility.
+fn attach_run_provenance(run: &Value, ev: &mut Evidence) {
+    let (at, at_bad) = crate::fresh::read_time(run.get("timestamp"));
+    let (commit_raw, mut commit_bad) = crate::fresh::read_commit(run.get("git_commit"));
+    let commit = match commit_raw {
+        Some(c) if c.len() >= 7 && c.bytes().all(|b| b.is_ascii_hexdigit()) => Some(c),
+        Some(_) => {
+            commit_bad = true;
+            None
+        }
+        None => None,
+    };
+    let (tree, tree_bad) = crate::fresh::read_tree(run.get("git_tree"));
+    ev.at = at;
+    if at_bad || commit_bad || tree_bad {
+        ev.malformed = true;
+    }
+    match (commit, tree) {
+        (Some(c), t) => {
+            ev.commits.push(c);
+            ev.trees.push(t);
+        }
+        (None, Some(t)) => {
+            ev.trees.push(Some(t));
+        }
+        (None, None) => {}
     }
 }
 
@@ -197,7 +229,7 @@ fn whole_run(project: &Path, pointer: &str, rel: &str, out_dir: &Path) -> Eviden
             ),
         );
     }
-    match planned(project, rel, out_dir, &rows) {
+    let run = match planned(project, rel, out_dir, &rows) {
         Plan::Waiting { done, total } => {
             return evidence(
                 pointer,
@@ -212,18 +244,20 @@ fn whole_run(project: &Path, pointer: &str, rel: &str, out_dir: &Path) -> Eviden
                 format!("{detail}; cannot tell whether the run finished: {why}"),
             )
         }
-        Plan::Complete => {}
-    }
+        Plan::Complete(run) => run,
+    };
     if killed > 0 {
-        evidence(pointer, State::Pass, detail)
+        let mut ev = evidence(pointer, State::Pass, detail);
+        attach_run_provenance(&run, &mut ev);
+        ev
     } else {
         evidence(pointer, State::Inconclusive, detail)
     }
 }
 
 enum Plan {
-    /// Every mutant in the run's list has a result.
-    Complete,
+    /// Every mutant in the run's list has a result, carrying parsed `run.json`.
+    Complete(Value),
     Waiting {
         done: usize,
         total: usize,
@@ -300,7 +334,7 @@ fn planned(project: &Path, rel: &str, out_dir: &Path, rows: &[Mutant]) -> Plan {
     if done < total {
         Plan::Waiting { done, total }
     } else {
-        Plan::Complete
+        Plan::Complete(run)
     }
 }
 
@@ -423,11 +457,17 @@ fn one_mutant(project: &Path, pointer: &str, rel: &str, id: &str) -> Evidence {
         Err(text) => return evidence(pointer, State::Unreadable, format!("{rel_file} {text}")),
     };
     match outcome.as_str() {
-        "killed" => evidence(
-            pointer,
-            State::Pass,
-            format!("mutant {id} outcome is killed"),
-        ),
+        "killed" => {
+            let mut ev = evidence(
+                pointer,
+                State::Pass,
+                format!("mutant {id} outcome is killed"),
+            );
+            if let Ok(run) = read::read_json(project, &format!("{rel}/run.json"), "probatio") {
+                attach_run_provenance(&run, &mut ev);
+            }
+            ev
+        }
         "survived" => evidence(
             pointer,
             State::Fail,

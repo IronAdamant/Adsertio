@@ -13,75 +13,79 @@ pub static TOOLS: &[Tool] = &[
     Tool {
         name: "adsertio_claim",
         group: "core",
-        description: "State a result so it can be checked, instead of being taken on your word. A claim is one line plus evidence pointers tool:path[#selector] (trammel, chisel, probatio, relatum). Pass all in claims; a bad item writes nothing. The first call creates the store.",
+        description: "State a result so it can be checked. Pass claims: [{summary, evidence}] (first call creates store). Pointers: trammel, chisel, probatio, relatum, sigillum, attestation.",
         read_only: false,
         params: &[
-            Param { name: "claims", kind: Kind::ObjList, required: false, doc: "Several claims. Not with the single-claim fields.", choices: &[], fields: CLAIM_FIELDS },
-            Param { name: "summary", kind: Kind::Str, required: false, doc: "One claim: one line, at most 200 characters.", choices: &[], fields: &[] },
+            Param { name: "claims", kind: Kind::ObjList, required: false, doc: "Batch of claims. Not with single fields.", choices: &[], fields: CLAIM_FIELDS },
+            Param { name: "summary", kind: Kind::Str, required: false, doc: "One line, <=200 chars.", choices: &[], fields: &[] },
             Param { name: "evidence", kind: Kind::StrList, required: false, doc: "", choices: &[], fields: &[] },
-            Param { name: "author", kind: Kind::Str, required: false, doc: "Agent slug. Default: agent.", choices: &[], fields: &[] },
-            Param { name: "body", kind: Kind::Str, required: false, doc: "Why it matters.", choices: &[], fields: &[] },
-            Param { name: "id", kind: Kind::Str, required: false, doc: "Slug. Default: made from summary.", choices: &[], fields: &[] },
-            Param { name: "tags", kind: Kind::StrList, required: false, doc: "Slugs. prediction: stated before its test.", choices: &[], fields: &[] },
+            Param { name: "author", kind: Kind::Str, required: false, doc: "Slug. Default: agent.", choices: &[], fields: &[] },
+            Param { name: "body", kind: Kind::Str, required: false, doc: "", choices: &[], fields: &[] },
+            Param { name: "id", kind: Kind::Str, required: false, doc: "Slug.", choices: &[], fields: &[] },
+            Param { name: "tags", kind: Kind::StrList, required: false, doc: "Slugs.", choices: &[], fields: &[] },
+            Param { name: "severity", kind: Kind::Str, required: false, doc: "", choices: &["p0", "p1", "p2"], fields: &[] },
+            Param { name: "finding_state", kind: Kind::Str, required: false, doc: "", choices: &["open", "resolved", "partial", "regressed", "disproven"], fields: &[] },
         ],
         run: claim_add,
     },
     Tool {
         name: "adsertio_view",
         group: "core",
-        description: "Check claims: verified (all evidence passes), refuted (any fails) or unverified, with a reason per pointer. Filter by id, author or tag; score gives the tally only. Omit limit for all; if truncated, pass next_after as after.",
+        description: "Check claims: verified, refuted or unverified. Filter by id, author or tag; score gives tally; staged checks git write-tree. Omit limit for all.",
         read_only: true,
         params: &[
-            Param { name: "id", kind: Kind::Str, required: false, doc: "Only this claim.", choices: &[], fields: &[] },
+            Param { name: "id", kind: Kind::Str, required: false, doc: "", choices: &[], fields: &[] },
             Param { name: "author", kind: Kind::Str, required: false, doc: "", choices: &[], fields: &[] },
             Param { name: "tag", kind: Kind::Str, required: false, doc: "", choices: &[], fields: &[] },
-            Param { name: "score", kind: Kind::Bool, required: false, doc: "Only the tally: of N, verified, refuted, still open.", choices: &[], fields: &[] },
+            Param { name: "score", kind: Kind::Bool, required: false, doc: "Tally only.", choices: &[], fields: &[] },
             Param { name: "verdict", kind: Kind::Str, required: false, doc: "Not with states.", choices: &["verified", "refuted", "unverified"], fields: &[] },
-            Param { name: "states", kind: Kind::StrList, required: false, doc: "Any of these verdicts. Not with verdict.", choices: &["verified", "refuted", "unverified"], fields: &[] },
-            Param { name: "compact", kind: Kind::Bool, required: false, doc: "Pointer states without detail.", choices: &[], fields: &[] },
+            Param { name: "states", kind: Kind::StrList, required: false, doc: "Not with verdict.", choices: &["verified", "refuted", "unverified"], fields: &[] },
+            Param { name: "compact", kind: Kind::Bool, required: false, doc: "Omit detail.", choices: &[], fields: &[] },
+            Param { name: "staged", kind: Kind::Bool, required: false, doc: "Check staged git tree.", choices: &[], fields: &[] },
             Param { name: "limit", kind: Kind::UInt, required: false, doc: "", choices: &[], fields: &[] },
-            Param { name: "offset", kind: Kind::UInt, required: false, doc: "Skip this many matches. Prefer after.", choices: &[], fields: &[] },
-            Param { name: "after", kind: Kind::Str, required: false, doc: "Cursor: next_after from the last page.", choices: &[], fields: &[] },
+            Param { name: "offset", kind: Kind::UInt, required: false, doc: "Prefer after.", choices: &[], fields: &[] },
+            Param { name: "after", kind: Kind::Str, required: false, doc: "next_after cursor.", choices: &[], fields: &[] },
         ],
         run: view,
     },
     Tool {
         name: "adsertio_attach",
         group: "core",
-        description: "Add evidence pointers to existing claims; several at once in items. A bad or repeated pointer or an unknown id writes nothing.",
+        description: "Add evidence pointers or update finding_state on existing claims (batch via items). Any error writes nothing.",
         read_only: false,
         params: &[
-            Param { name: "items", kind: Kind::ObjList, required: false, doc: "One {id, evidence} per claim. Not with id or evidence.", choices: &[], fields: ATTACH_FIELDS },
-            Param { name: "id", kind: Kind::Str, required: false, doc: "One claim id.", choices: &[], fields: &[] },
-            Param { name: "evidence", kind: Kind::StrList, required: false, doc: "Pointers to add to it.", choices: &[], fields: &[] },
+            Param { name: "items", kind: Kind::ObjList, required: false, doc: "Batch {id, evidence?, finding_state?}.", choices: &[], fields: ATTACH_FIELDS },
+            Param { name: "id", kind: Kind::Str, required: false, doc: "", choices: &[], fields: &[] },
+            Param { name: "evidence", kind: Kind::StrList, required: false, doc: "", choices: &[], fields: &[] },
+            Param { name: "finding_state", kind: Kind::Str, required: false, doc: "", choices: &["open", "resolved", "partial", "regressed", "disproven"], fields: &[] },
         ],
         run: attach,
     },
     Tool {
         name: "adsertio_ls",
         group: "core",
-        description: "Claim ids, summaries and pointer counts. Cheap: reads no evidence, gives no verdict.",
+        description: "Claim ids, summaries and pointer counts. Cheap: reads no evidence.",
         read_only: true,
         params: &[
             Param { name: "limit", kind: Kind::UInt, required: false, doc: "", choices: &[], fields: &[] },
-            Param { name: "offset", kind: Kind::UInt, required: false, doc: "Skip this many.", choices: &[], fields: &[] },
+            Param { name: "offset", kind: Kind::UInt, required: false, doc: "", choices: &[], fields: &[] },
         ],
         run: ls,
     },
     Tool {
         name: "adsertio_doctor",
         group: "core",
-        description: "Find what is wrong: store, damaged claims, git, and where each evidence store is read. Returns {ok, checks}; a failing check has a fix.",
+        description: "Diagnose store, claims, git and evidence stores. Returns {ok, checks}.",
         read_only: false,
         params: &[
-            Param { name: "fix", kind: Kind::Bool, required: false, doc: "First remove temp and lock files left by a dead writer.", choices: &[], fields: &[] },
+            Param { name: "fix", kind: Kind::Bool, required: false, doc: "Remove abandoned temp/old lock files.", choices: &[], fields: &[] },
         ],
         run: doctor,
     },
     Tool {
         name: "adsertio_guide",
         group: "core",
-        description: "How a verdict is decided, pointer shapes, a hand-back example, predictions, paging, after compaction.",
+        description: "Verdict rules, pointer shapes, findings, staged mode, paging.",
         read_only: true,
         params: &[],
         run: guide,
@@ -95,7 +99,7 @@ const CLAIM_FIELDS: &[Param] = &[
         name: "summary",
         kind: Kind::Str,
         required: true,
-        doc: "The claim, one line, up to 200 characters.",
+        doc: "",
         choices: &[],
         fields: &[],
     },
@@ -103,7 +107,7 @@ const CLAIM_FIELDS: &[Param] = &[
         name: "evidence",
         kind: Kind::StrList,
         required: false,
-        doc: "Pointers, each tool:path[#selector].",
+        doc: "",
         choices: &[],
         fields: &[],
     },
@@ -111,7 +115,7 @@ const CLAIM_FIELDS: &[Param] = &[
         name: "author",
         kind: Kind::Str,
         required: false,
-        doc: "Agent name slug. Default: agent.",
+        doc: "",
         choices: &[],
         fields: &[],
     },
@@ -119,7 +123,7 @@ const CLAIM_FIELDS: &[Param] = &[
         name: "body",
         kind: Kind::Str,
         required: false,
-        doc: "Why the claim matters.",
+        doc: "",
         choices: &[],
         fields: &[],
     },
@@ -127,7 +131,7 @@ const CLAIM_FIELDS: &[Param] = &[
         name: "id",
         kind: Kind::Str,
         required: false,
-        doc: "Slug. Made from the summary if absent.",
+        doc: "",
         choices: &[],
         fields: &[],
     },
@@ -135,7 +139,23 @@ const CLAIM_FIELDS: &[Param] = &[
         name: "tags",
         kind: Kind::StrList,
         required: false,
-        doc: "Tag slugs.",
+        doc: "",
+        choices: &[],
+        fields: &[],
+    },
+    Param {
+        name: "severity",
+        kind: Kind::Str,
+        required: false,
+        doc: "",
+        choices: &[],
+        fields: &[],
+    },
+    Param {
+        name: "finding_state",
+        kind: Kind::Str,
+        required: false,
+        doc: "",
         choices: &[],
         fields: &[],
     },
@@ -148,15 +168,23 @@ const ATTACH_FIELDS: &[Param] = &[
         name: "id",
         kind: Kind::Str,
         required: true,
-        doc: "Claim id.",
+        doc: "",
         choices: &[],
         fields: &[],
     },
     Param {
         name: "evidence",
         kind: Kind::StrList,
-        required: true,
-        doc: "Pointers to add.",
+        required: false,
+        doc: "",
+        choices: &[],
+        fields: &[],
+    },
+    Param {
+        name: "finding_state",
+        kind: Kind::Str,
+        required: false,
+        doc: "",
         choices: &[],
         fields: &[],
     },
@@ -171,6 +199,8 @@ struct Draft {
     body: String,
     evidence: Vec<String>,
     tags: Vec<String>,
+    severity: Option<String>,
+    finding_state: Option<String>,
 }
 
 fn draft(a: &Args) -> Result<Draft, String> {
@@ -192,6 +222,20 @@ fn draft(a: &Args) -> Result<Draft, String> {
         return Err(format!("bad tag \"{}\": use a slug", fsx::clip(bad, 40)));
     }
     tags = dedupe(tags);
+    let severity = match a.str("severity") {
+        Some(s) => {
+            claim::validate_severity(s)?;
+            Some(s.to_string())
+        }
+        None => None,
+    };
+    let finding_state = match a.str("finding_state") {
+        Some(s) => {
+            claim::validate_finding_state(s)?;
+            Some(s.to_string())
+        }
+        None => None,
+    };
     let author = a.str("author").unwrap_or("agent");
     if !fsx::valid_slug(author) {
         return Err(format!(
@@ -219,21 +263,28 @@ fn draft(a: &Args) -> Result<Draft, String> {
         body: body.to_string(),
         evidence,
         tags,
+        severity,
+        finding_state,
     })
 }
 
 impl Draft {
     fn claim(&self, id: &str) -> Result<(Claim, Vec<u8>), String> {
-        let c = Claim {
+        let mut c = Claim {
             id: id.to_string(),
             summary: self.summary.clone(),
             author: self.author.clone(),
             created: fsx::now_iso(),
             evidence: self.evidence.clone(),
             tags: self.tags.clone(),
+            severity: self.severity.clone(),
+            finding_state: self.finding_state.clone(),
             body: self.body.clone(),
+            stamp: None,
+            drifted: false,
+            extra: Vec::new(),
         };
-        let bytes = c.render().into_bytes();
+        let bytes = c.seal().into_bytes();
         if bytes.len() as u64 > claim::MAX_CLAIM_BYTES {
             return Err(format!(
                 "claim \"{id}\" would be larger than {} bytes",
@@ -282,7 +333,7 @@ fn write_draft(
     dir: &std::path::Path,
     d: &Draft,
     reserved: &[String],
-) -> Result<(String, usize), String> {
+) -> Result<(Claim, usize), String> {
     for n in 1.. {
         let Some(id) = d.candidate(n) else {
             break;
@@ -293,7 +344,10 @@ fn write_draft(
         let path = fsx::join_id(dir, &id, 1)?.with_extension("md");
         let (c, bytes) = d.claim(&id)?;
         match fsx::write_atomic(&path, &bytes, false) {
-            Ok(()) => return Ok((id, c.evidence.len())),
+            Ok(()) => {
+                let count = c.evidence.len();
+                return Ok((c, count));
+            }
             Err(e) if e.contains("already exists") && d.explicit.is_none() => continue,
             Err(e) if e.contains("already exists") => return Err(exists_message(&id)),
             Err(e) => return Err(format!("claim \"{id}\" not written: {e}")),
@@ -332,11 +386,23 @@ fn claim_one(store: &Store, a: &Args) -> Result<Value, String> {
         );
     }
     let d = draft(a)?;
-    let (id, count) = write_draft(&store.claims_dir(), &d, &[])?;
-    Ok(Value::obj(vec![
-        ("id", Value::String(id)),
+    let (preview, _) = d.claim(&d.slug)?;
+    verdict::check_disproof_authority(&store.project, &preview)?;
+    let (written, count) = write_draft(&store.claims_dir(), &d, &[])?;
+    let mut out = vec![
+        ("id", Value::String(written.id)),
         ("evidence", Value::uint(count as u64)),
-    ]))
+    ];
+    if let Some(sev) = written.severity {
+        out.push(("severity", Value::String(sev)));
+    }
+    if let Some(fs) = written.finding_state {
+        out.push(("finding_state", Value::String(fs)));
+    }
+    if let Some(stamp) = written.stamp {
+        out.push(("stamp", Value::String(stamp)));
+    }
+    Ok(Value::obj(out))
 }
 
 /// `claims`: check every item, then write each with `overwrite = false`.
@@ -375,16 +441,18 @@ fn claim_batch(store: &Store, a: &Args) -> Result<Value, String> {
                 return Err(nothing_written(&label, &exists_message(id)));
             }
         }
-        d.claim(&d.slug).map_err(|e| nothing_written(&label, &e))?;
+        let (preview, _) = d.claim(&d.slug).map_err(|e| nothing_written(&label, &e))?;
+        verdict::check_disproof_authority(&store.project, &preview)
+            .map_err(|e| nothing_written(&label, &e))?;
         drafts.push(d);
     }
     let mut reserved: Vec<String> = drafts.iter().filter_map(|d| d.explicit.clone()).collect();
     let mut written: Vec<String> = Vec::new();
     for (n, d) in drafts.iter().enumerate() {
         match write_draft(&dir, d, &reserved) {
-            Ok((id, _)) => {
-                reserved.push(id.clone());
-                written.push(id);
+            Ok((claim, _)) => {
+                reserved.push(claim.id.clone());
+                written.push(claim.id);
             }
             Err(e) => {
                 let rest: Vec<String> = drafts[n..]
@@ -475,16 +543,31 @@ fn attach(a: &Args) -> Result<Value, String> {
     if a.has("items") {
         return attach_batch(&store, a);
     }
-    for field in ["id", "evidence"] {
-        if !a.has(field) {
-            return Err(format!(
-                "missing required argument: {field}. To add pointers to several claims, pass items: [{{id, evidence}}, ...] in one call."
-            ));
-        }
+    if !a.has("id") {
+        return Err(
+            "missing required argument: id. To add pointers to several claims, pass items: [{id, evidence}, ...] in one call."
+                .into(),
+        );
     }
+    let finding_state = match a.str("finding_state") {
+        Some(s) => {
+            claim::validate_finding_state(s)?;
+            Some(s)
+        }
+        None => None,
+    };
+    let incoming = if a.has("evidence") {
+        incoming_pointers(a)?
+    } else if finding_state.is_some() {
+        Vec::new()
+    } else {
+        return Err(
+            "missing required argument: evidence (or finding_state). To add pointers to several claims, pass items: [{id, evidence}, ...] in one call."
+                .into(),
+        );
+    };
     let id = a.str("id").unwrap_or("");
-    let incoming = incoming_pointers(a)?;
-    attach_one(&store, id, &incoming, true)
+    attach_one(&store, id, &incoming, finding_state, true)
 }
 
 /// `items`: check every item against its claim, then attach each under that
@@ -500,33 +583,50 @@ fn attach_batch(store: &Store, a: &Args) -> Result<Value, String> {
     if items.is_empty() {
         return Err("items is empty; pass one or more {id, evidence} objects".into());
     }
-    let mut plan: Vec<(String, Vec<String>)> = Vec::new();
+    let mut plan: Vec<(String, Vec<String>, Option<String>)> = Vec::new();
     for (n, item) in items.iter().enumerate() {
         let label = format!("attach item {}", n + 1);
         let args = crate::tool::validate_fields("an attach item", ATTACH_FIELDS, item)
             .map_err(|e| nothing_written(&label, &e))?;
         let id = args.str("id").unwrap_or("").to_string();
-        let incoming = incoming_pointers(&args).map_err(|e| nothing_written(&label, &e))?;
-        if let Some(first) = plan.iter().position(|(other, _)| *other == id) {
+        let finding_state = match args.str("finding_state") {
+            Some(s) => {
+                claim::validate_finding_state(s).map_err(|e| nothing_written(&label, &e))?;
+                Some(s.to_string())
+            }
+            None => None,
+        };
+        let incoming = if args.has("evidence") {
+            incoming_pointers(&args).map_err(|e| nothing_written(&label, &e))?
+        } else if finding_state.is_some() {
+            Vec::new()
+        } else {
+            return Err(nothing_written(
+                &label,
+                "missing required argument: evidence (or finding_state)",
+            ));
+        };
+        if let Some(first) = plan.iter().position(|(other, _, _)| *other == id) {
             return Err(format!(
                 "{label}: claim \"{}\" is also attach item {}. Put all of its pointers in one item. Nothing was written.",
                 fsx::clip(&id, 60),
                 first + 1
             ));
         }
-        attach_one(store, &id, &incoming, false).map_err(|e| nothing_written(&label, &e))?;
-        plan.push((id, incoming));
+        attach_one(store, &id, &incoming, finding_state.as_deref(), false)
+            .map_err(|e| nothing_written(&label, &e))?;
+        plan.push((id, incoming, finding_state));
     }
     let mut done: Vec<Value> = Vec::new();
     let mut written: Vec<&str> = Vec::new();
-    for (n, (id, incoming)) in plan.iter().enumerate() {
-        match attach_one(store, id, incoming, true) {
+    for (n, (id, incoming, finding_state)) in plan.iter().enumerate() {
+        match attach_one(store, id, incoming, finding_state.as_deref(), true) {
             Ok(v) => {
                 done.push(v);
                 written.push(id);
             }
             Err(e) => {
-                let rest: Vec<&str> = plan[n..].iter().map(|(id, _)| id.as_str()).collect();
+                let rest: Vec<&str> = plan[n..].iter().map(|(id, _, _)| id.as_str()).collect();
                 return Err(format!(
                     "attach item {} not written: {}. Updated: [{}]. Not updated: [{}]. Call adsertio_attach again with only the items not updated.",
                     n + 1,
@@ -540,9 +640,16 @@ fn attach_batch(store: &Store, a: &Args) -> Result<Value, String> {
     Ok(Value::obj(vec![("claims", Value::Array(done))]))
 }
 
-/// Add `incoming` to claim `id`. With `write` false this only checks, without
-/// the lock, that the attach would succeed now.
-fn attach_one(store: &Store, id: &str, incoming: &[String], write: bool) -> Result<Value, String> {
+/// Add `incoming` pointers and/or update `finding_state` on claim `id`. With
+/// `write` false this only checks, without the lock, that the attach would
+/// succeed now.
+fn attach_one(
+    store: &Store,
+    id: &str,
+    incoming: &[String],
+    finding_state: Option<&str>,
+    write: bool,
+) -> Result<Value, String> {
     let path = fsx::join_id(&store.claims_dir(), id, 1)?.with_extension("md");
     let body = || {
         let meta = match std::fs::symlink_metadata(&path) {
@@ -576,7 +683,12 @@ fn attach_one(store: &Store, id: &str, incoming: &[String], write: bool) -> Resu
             ));
         }
         claim.evidence.extend(incoming.iter().cloned());
-        let bytes = claim.render().into_bytes();
+        if let Some(fs) = finding_state {
+            claim::validate_finding_state(fs)?;
+            claim.finding_state = Some(fs.to_string());
+        }
+        verdict::check_disproof_authority(&store.project, &claim)?;
+        let bytes = claim.seal().into_bytes();
         if bytes.len() as u64 > claim::MAX_CLAIM_BYTES {
             return Err(format!(
                 "claim \"{id}\" would be larger than {} bytes; nothing was written.",
@@ -587,14 +699,21 @@ fn attach_one(store: &Store, id: &str, incoming: &[String], write: bool) -> Resu
             fsx::write_atomic(&path, &bytes, true)
                 .map_err(|e| format!("claim \"{id}\" not updated: {e}"))?;
         }
-        Ok(Value::obj(vec![
+        let mut out = vec![
             ("id", Value::str(&claim.id)),
             ("evidence", Value::uint(claim.evidence.len() as u64)),
             (
                 "added",
                 Value::Array(incoming.iter().map(|p| Value::str(p.as_str())).collect()),
             ),
-        ]))
+        ];
+        if let Some(fs) = &claim.finding_state {
+            out.push(("finding_state", Value::str(fs)));
+        }
+        if let Some(stamp) = &claim.stamp {
+            out.push(("stamp", Value::str(stamp)));
+        }
+        Ok(Value::obj(out))
     };
     if write {
         // No lock file for an id with no claim: one lock file per claim, at most.
@@ -619,11 +738,24 @@ fn ls(a: &Args) -> Result<Value, String> {
     let rows: Vec<Value> = claims
         .iter()
         .map(|claim| {
-            Value::obj(vec![
+            let mut fields = vec![
                 ("id", Value::str(&claim.id)),
                 ("summary", Value::str(&claim.summary)),
                 ("pointers", Value::uint(claim.evidence.len() as u64)),
-            ])
+            ];
+            if let Some(sev) = &claim.severity {
+                fields.push(("severity", Value::str(sev)));
+            }
+            if let Some(fs) = &claim.finding_state {
+                fields.push(("finding_state", Value::str(fs)));
+            }
+            if let Some(stamp) = &claim.stamp {
+                fields.push(("stamp", Value::str(stamp)));
+            }
+            if claim.drifted {
+                fields.push(("drifted", Value::Bool(true)));
+            }
+            Value::obj(fields)
         })
         .collect();
     let total = rows.len() as u64;
@@ -642,6 +774,7 @@ fn view(a: &Args) -> Result<Value, String> {
     let filter = verdict_filter(a)?;
     let after = crate::paging::parse_after(a.str("after"))?;
     let compact = a.bool("compact") == Some(true);
+    let staged = a.bool("staged") == Some(true);
     let Some(store) = Store::open_if_any()? else {
         if let Some(id) = a.str("id") {
             return Err(format!(
@@ -689,6 +822,7 @@ fn view(a: &Args) -> Result<Value, String> {
         verdict: a.str("verdict"),
         states: a.list("states"),
         compact,
+        staged,
         author: a.str("author"),
         tag: a.str("tag"),
     };
@@ -699,10 +833,11 @@ fn view(a: &Args) -> Result<Value, String> {
         filter,
         after,
         compact,
+        staged,
         scoped,
     };
     if score {
-        return crate::cache::with_cache(|| tally(&project, &claims, a));
+        return crate::cache::with_cache(|| tally(&project, &claims, a, staged));
     }
     crate::cache::with_cache(|| Ok(crate::paging::assemble(&project, &claims, &query, &hint)))
 }
@@ -715,10 +850,15 @@ fn no_claims_yet(mut fields: Vec<(&str, Value)>) -> Value {
 
 /// `score`: how many claims (of this author or tag) are verified, refuted
 /// or still open, in one sentence and as numbers. No rows.
-fn tally(project: &std::path::Path, claims: &[Claim], a: &Args) -> Result<Value, String> {
+fn tally(
+    project: &std::path::Path,
+    claims: &[Claim],
+    a: &Args,
+    staged: bool,
+) -> Result<Value, String> {
     let (mut verified, mut refuted, mut open) = (0u64, 0u64, 0u64);
     for claim in claims {
-        match verdict::view(project, claim).verdict {
+        match verdict::view_with_mode(project, claim, staged).verdict {
             verdict::Verdict::Verified => verified += 1,
             verdict::Verdict::Refuted => refuted += 1,
             verdict::Verdict::Unverified => open += 1,
@@ -901,6 +1041,14 @@ pub fn store_check() -> Result<Value, String> {
             "stray_temp_files",
             Value::Array(found.strays.into_iter().map(Value::String).collect()),
         ),
+        (
+            "warnings",
+            Value::Array(found.warnings.into_iter().map(Value::String).collect()),
+        ),
+        (
+            "drifted",
+            Value::Array(found.drifted.into_iter().map(Value::String).collect()),
+        ),
     ]))
 }
 
@@ -908,6 +1056,10 @@ pub fn store_check() -> Result<Value, String> {
 pub struct Findings {
     pub claims: usize,
     pub problems: Vec<String>,
+    /// Non-fatal warnings: preserved unknown keys and drifted stamps.
+    pub warnings: Vec<String>,
+    /// Claim ids whose file content no longer matches their stored `stamp`.
+    pub drifted: Vec<String>,
     /// Temp files still there after the sweep (younger than an hour, or all
     /// of them when `clean` is false).
     pub strays: Vec<String>,
@@ -920,6 +1072,8 @@ pub struct Findings {
 /// all. The lock files in `.adsertio/locks/` are not looked at.
 pub fn claim_problems(store: &Store, clean: bool, evidence: bool) -> Result<Findings, String> {
     let mut problems = Vec::new();
+    let mut warnings = Vec::new();
+    let mut drifted = Vec::new();
     let mut strays = Vec::new();
     let dir = store.claims_dir();
     if clean {
@@ -960,6 +1114,14 @@ pub fn claim_problems(store: &Store, clean: bool, evidence: bool) -> Result<Find
                 claim.id, claim.created
             ));
         }
+        warnings.extend(claim::extra_warnings(claim));
+        if claim.drifted {
+            drifted.push(claim.id.clone());
+            warnings.push(format!(
+                "claim {}: drifted (edited outside adsertio; stamp mismatch)",
+                claim.id
+            ));
+        }
     }
     if evidence {
         let project = store.project.clone();
@@ -980,6 +1142,8 @@ pub fn claim_problems(store: &Store, clean: bool, evidence: bool) -> Result<Find
     Ok(Findings {
         claims: claims.len(),
         problems,
+        warnings,
+        drifted,
         strays,
     })
 }
@@ -1026,6 +1190,30 @@ fn guide(_a: &Args) -> Result<Value, String> {
             "relatum",
             Value::str(
                 "relatum:.swarmnotes#<note-id> judges that one Relatum note: active passes, superseded fails (point the claim at its superseded_by), draft is inconclusive. A rule is a state, not an event, so a Relatum pass is never stale.",
+            ),
+        ),
+        (
+            "sigillum",
+            Value::str(
+                "sigillum:file:<manifest>@<stamp>[#strict] checks the manifest stamp and every listed file (#strict fails on unlisted files); sigillum:<file>@<stamp> checks one file; sigillum:<target>#sig:<sig>[@<signers>] verifies a detached OpenSSH signature (default signers .agent/allowed_signers).",
+            ),
+        ),
+        (
+            "attestation",
+            Value::str(
+                "attestation:<json>[#<gate>] checks exit_code == 0, denominator honesty (scanned_file_count > 0, executed_test_count >= expected_test_count, skipped == 0), and the 5-state tool_ledger (PASS, FAIL, NOT_INSTALLED, UNSUPPORTED_ENV, NOT_RUN).",
+            ),
+        ),
+        (
+            "findings",
+            Value::str(
+                "Findings use severity (p0, p1, p2) and finding_state (open, resolved, partial, regressed, disproven). PA-01: blocking p0/p1 findings cannot be marked disproven without a fresh passing mechanical probe (trammel, chisel, probatio, attestation) or an independent detached sigillum signature (principal != author). PA-05: regressed refutes; open/partial cap at unverified.",
+            ),
+        ),
+        (
+            "staged",
+            Value::str(
+                "adsertio_view with staged: true (CLI: adsertio view --staged) compares every passing evidence tree against git write-tree (allowing tool-state-only diffs); passes without a matching recorded tree become stale.",
             ),
         ),
         (

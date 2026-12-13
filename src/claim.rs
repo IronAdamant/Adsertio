@@ -3,19 +3,51 @@
 //! verdict is never stored. It is worked out from the evidence every time, so
 //! it cannot go stale.
 //!
-//! Parsing is strict, like Libellus and Relatum notes: an unknown or duplicate
-//! key, a bad pointer, or a missing field is an error naming the file. A
-//! damaged claim is never skipped.
+//! Parsing is strict about known keys: a malformed line, a duplicate key, a
+//! bad pointer, a forbidden `verdict` field, or a missing required field is an
+//! error naming the file. A damaged claim is never skipped. A well-formed
+//! unknown key written by a newer tool is kept verbatim and preserved on
+//! rewrite (Sigillum WIRING Rule 5).
 
 use crate::fsx;
+use crate::sigillum_core::{hash, Scheme, Stamp};
 use crate::store::Store;
 use std::fs;
 
-pub const EVIDENCE_TOOLS: &[&str] = &["trammel", "chisel", "probatio", "relatum"];
+pub const EVIDENCE_TOOLS: &[&str] = &[
+    "trammel",
+    "chisel",
+    "probatio",
+    "relatum",
+    "sigillum",
+    "attestation",
+];
+pub const SEVERITIES: &[&str] = &["p0", "p1", "p2"];
+pub const FINDING_STATES: &[&str] = &["open", "resolved", "partial", "regressed", "disproven"];
+const KNOWN_KEYS: &[&str] = &[
+    "summary",
+    "author",
+    "created",
+    "evidence",
+    "tags",
+    "severity",
+    "finding_state",
+    "stamp",
+];
 pub const MAX_SUMMARY: usize = 200;
 pub const MAX_POINTERS: usize = 50;
 pub const MAX_BODY_BYTES: usize = 20_000;
 pub const MAX_CLAIM_BYTES: u64 = 256 * 1024;
+
+/// A frontmatter line whose key this version does not know, from a newer
+/// writer. Kept verbatim and written back just after the known key it
+/// followed (`after`, empty when it came first), so the file round-trips.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Extra {
+    pub key: String,
+    pub after: String,
+    pub line: String,
+}
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct Claim {
@@ -25,7 +57,123 @@ pub struct Claim {
     pub created: String,
     pub evidence: Vec<String>,
     pub tags: Vec<String>,
+    pub severity: Option<String>,
+    pub finding_state: Option<String>,
     pub body: String,
+    /// Stored `sha256-c1:...` stamp covering the claim minus the `stamp:` line.
+    pub stamp: Option<String>,
+    /// True when the file no longer matches its stored `stamp`.
+    pub drifted: bool,
+    /// Unknown frontmatter lines preserved verbatim in file order.
+    pub extra: Vec<Extra>,
+}
+
+/// The `sha256-c1` stamp of UTF-8 text via embedded `sigillum_core.rs`.
+pub fn c1_stamp(text: &str) -> String {
+    match hash(text.as_bytes(), Scheme::C1) {
+        Ok(s) => s.to_string(),
+        Err(_) => unreachable!("a str is valid UTF-8"),
+    }
+}
+
+/// Warnings for unknown frontmatter keys preserved on `claim`.
+pub fn extra_warnings(claim: &Claim) -> Vec<String> {
+    claim
+        .extra
+        .iter()
+        .map(|x| format!("claim {}: unknown key {}, kept", claim.id, x.key))
+        .collect()
+}
+
+fn valid_extra_key(k: &str) -> bool {
+    let mut b = k.bytes();
+    k.len() <= 64
+        && b.next().is_some_and(|c| c.is_ascii_lowercase())
+        && b.all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == b'_' || c == b'-')
+}
+
+fn extra_line(k: &str, line: &str, after: &str) -> Result<Extra, String> {
+    if !valid_extra_key(k) || line.chars().any(|c| c.is_control() && c != '\t') {
+        return Err(format!("bad frontmatter line \"{}\"", fsx::clip(line, 60)));
+    }
+    Ok(Extra {
+        key: k.to_string(),
+        after: after.to_string(),
+        line: line.to_string(),
+    })
+}
+
+/// Weave known `(key, line)` pairs with unknown `extra` lines in their
+/// original relative positions. Lines carry their own trailing newline.
+fn weave(known: &[(&str, String)], extra: &[Extra]) -> String {
+    let mut s = String::new();
+    let push = |after: &str, s: &mut String| {
+        for x in extra.iter().filter(|x| x.after == after) {
+            s.push_str(&x.line);
+            s.push('\n');
+        }
+    };
+    push("", &mut s);
+    for (k, line) in known {
+        s.push_str(line);
+        push(k, &mut s);
+    }
+    for x in extra {
+        if !x.after.is_empty() && !known.iter().any(|(k, _)| *k == x.after) {
+            s.push_str(&x.line);
+            s.push('\n');
+        }
+    }
+    s
+}
+
+/// Insert `stamp: <stamp>\n` right before the closing `---` frontmatter line.
+fn stamp_into(plain: &str, stamp: &str) -> String {
+    match plain[3..].find("\n---\n") {
+        Some(at) => {
+            let cut = 3 + at + 1;
+            format!("{}stamp: {stamp}\n{}", &plain[..cut], &plain[cut..])
+        }
+        None => unreachable!("render always closes the frontmatter"),
+    }
+}
+
+fn parse_stamp(v: &str) -> Result<String, String> {
+    let s = Stamp::parse(v).map_err(|e| {
+        format!(
+            "stamp \"{}\" is not a Sigillum stamp: {}",
+            fsx::clip(v, 80),
+            e.0
+        )
+    })?;
+    if s.scheme != Scheme::C1 {
+        return Err(format!("stamp \"{}\" must be sha256-c1", fsx::clip(v, 80)));
+    }
+    Ok(s.to_string())
+}
+
+pub fn validate_severity(s: &str) -> Result<(), String> {
+    if SEVERITIES.contains(&s) {
+        Ok(())
+    } else {
+        Err(format!(
+            "severity \"{}\" must be one of: {}",
+            fsx::clip(s, 40),
+            SEVERITIES.join(", ")
+        ))
+    }
+}
+
+pub fn validate_finding_state(s: &str) -> Result<(), String> {
+    if FINDING_STATES.contains(&s) {
+        Ok(())
+    } else {
+        Err(format!(
+            "finding_state \"{}\" must be one of: {}",
+            fsx::clip(s, 40),
+            FINDING_STATES.join(", ")
+        ))
+    }
 }
 
 /// `<tool>:<path>[#selector]`, the tool one of `EVIDENCE_TOOLS`, the path
@@ -65,7 +213,7 @@ pub fn valid_pointer(p: &str) -> Result<(), String> {
 
 /// Backslashes, drive letters, absolute paths, and `..` never resolve. Reject
 /// them when the pointer is written, not only when it is read.
-fn pointer_path_problem(path: &str) -> Option<&'static str> {
+pub fn pointer_path_problem(path: &str) -> Option<&'static str> {
     let bytes = path.as_bytes();
     if path.contains('\\') {
         return Some("uses backslashes.");
@@ -101,17 +249,64 @@ pub fn validate_summary(s: &str) -> Result<(), String> {
 }
 
 impl Claim {
+    /// True when this claim is a finding (carries `severity`, `finding_state`,
+    /// or the `finding` tag).
+    pub fn is_finding(&self) -> bool {
+        self.severity.is_some()
+            || self.finding_state.is_some()
+            || self.tags.iter().any(|t| t == "finding")
+    }
+
+    /// True when PA-01 treats this claim as a blocking (`p0`/`p1`) finding:
+    /// `severity` is `"p0"` or `"p1"`, or `tags` contains `"finding"` AND
+    /// (`"p0"` or `"p1"`).
+    pub fn is_blocking_finding(&self) -> bool {
+        matches!(self.severity.as_deref(), Some("p0" | "p1"))
+            || (self.tags.iter().any(|t| t == "finding")
+                && self.tags.iter().any(|t| t == "p0" || t == "p1"))
+    }
+
+    /// Render the claim with a fresh `sha256-c1` `stamp` as its last
+    /// frontmatter line, covering the file text without the `stamp:` line.
     pub fn render(&self) -> String {
-        let mut s = format!(
-            "---\nsummary: {}\nauthor: {}\ncreated: {}\n",
-            self.summary, self.author, self.created
-        );
+        let plain = self.render_unstamped();
+        let stamp = c1_stamp(&plain);
+        stamp_into(&plain, &stamp)
+    }
+
+    /// Render for writing and record the fresh stamp on this `Claim`.
+    pub fn seal(&mut self) -> String {
+        let plain = self.render_unstamped();
+        let stamp = c1_stamp(&plain);
+        let text = stamp_into(&plain, &stamp);
+        self.stamp = Some(stamp);
+        self.drifted = false;
+        text
+    }
+
+    fn render_unstamped(&self) -> String {
+        let mut fm: Vec<(&str, String)> = vec![
+            ("summary", format!("summary: {}\n", self.summary)),
+            ("author", format!("author: {}\n", self.author)),
+            ("created", format!("created: {}\n", self.created)),
+        ];
         if !self.evidence.is_empty() {
-            s.push_str(&format!("evidence: [{}]\n", self.evidence.join(", ")));
+            fm.push((
+                "evidence",
+                format!("evidence: [{}]\n", self.evidence.join(", ")),
+            ));
         }
         if !self.tags.is_empty() {
-            s.push_str(&format!("tags: [{}]\n", self.tags.join(", ")));
+            fm.push(("tags", format!("tags: [{}]\n", self.tags.join(", "))));
         }
+        if let Some(sev) = &self.severity {
+            fm.push(("severity", format!("severity: {sev}\n")));
+        }
+        if let Some(fs) = &self.finding_state {
+            fm.push(("finding_state", format!("finding_state: {fs}\n")));
+        }
+        let mut s = String::from("---\n");
+        s.push_str(&weave(&fm, &self.extra));
         s.push_str("---\n");
         if !self.body.is_empty() {
             s.push('\n');
@@ -122,14 +317,25 @@ impl Claim {
     }
 
     pub fn parse(id: &str, text: &str) -> Result<Claim, String> {
+        let unix;
+        let text = if text.contains("\r\n") {
+            unix = text.replace("\r\n", "\n");
+            unix.as_str()
+        } else {
+            text
+        };
         let mut lines = text.split('\n');
         if lines.next() != Some("---") {
             return Err("does not start with a --- frontmatter line".into());
         }
         let mut fields: Vec<(String, String)> = Vec::new();
+        let mut extra: Vec<Extra> = Vec::new();
         let mut closed = false;
         let mut consumed = 4;
+        let mut stamp_line: Option<(usize, usize)> = None;
+        let mut last_known = "";
         for line in lines.by_ref() {
+            let start = consumed;
             consumed += line.len() + 1;
             if line == "---" {
                 closed = true;
@@ -142,11 +348,22 @@ impl Claim {
                 .split_once(':')
                 .ok_or_else(|| format!("bad frontmatter line \"{}\"", fsx::clip(line, 60)))?;
             let (k, v) = (k.trim(), v.trim());
-            if !["summary", "author", "created", "evidence", "tags"].contains(&k) {
-                return Err(format!("unknown frontmatter key \"{k}\""));
+            if k == "verdict" {
+                return Err(
+                    "verdict cannot be stored in frontmatter; verdicts are computed from evidence"
+                        .into(),
+                );
             }
-            if fields.iter().any(|(fk, _)| fk == k) {
+            if fields.iter().any(|(fk, _)| fk == k) || extra.iter().any(|x| x.key == k) {
                 return Err(format!("duplicate frontmatter key \"{k}\""));
+            }
+            let Some(known) = KNOWN_KEYS.iter().find(|&&kk| kk == k) else {
+                extra.push(extra_line(k, line, last_known)?);
+                continue;
+            };
+            last_known = known;
+            if k == "stamp" {
+                stamp_line = Some((start, consumed.min(text.len())));
             }
             fields.push((k.to_string(), v.to_string()));
         }
@@ -191,6 +408,29 @@ impl Claim {
         if let Some(bad) = tags.iter().find(|t| !fsx::valid_slug(t)) {
             return Err(format!("bad tag \"{bad}\""));
         }
+        let severity = match get("severity") {
+            None => None,
+            Some(v) => {
+                validate_severity(&v)?;
+                Some(v)
+            }
+        };
+        let finding_state = match get("finding_state") {
+            None => None,
+            Some(v) => {
+                validate_finding_state(&v)?;
+                Some(v)
+            }
+        };
+        let (stamp, drifted) = match (get("stamp"), stamp_line) {
+            (Some(v), Some((from, to))) => {
+                let stored = parse_stamp(&v)?;
+                let plain = format!("{}{}", &text[..from], &text[to..]);
+                let drifted = c1_stamp(&plain) != stored;
+                (Some(stored), drifted)
+            }
+            _ => (None, false),
+        };
         let body = text[consumed.min(text.len())..]
             .trim_matches('\n')
             .to_string();
@@ -201,7 +441,12 @@ impl Claim {
             created: need("created")?,
             evidence,
             tags,
+            severity,
+            finding_state,
             body,
+            stamp,
+            drifted,
+            extra,
         })
     }
 }
@@ -366,15 +611,24 @@ mod tests {
                 "chisel:.chisel/store".into(),
             ],
             tags: vec!["net".into()],
+            severity: None,
+            finding_state: None,
             body: "Why this matters.".into(),
+            stamp: None,
+            drifted: false,
+            extra: Vec::new(),
         }
     }
 
     #[test]
     fn round_trip_and_strictness() {
-        let c = sample();
-        assert_eq!(Claim::parse("retry-passes", &c.render()).unwrap(), c);
-        let ok = c.render();
+        let mut c = sample();
+        let ok = c.seal();
+        assert_eq!(Claim::parse("retry-passes", &ok).unwrap(), c);
+        assert!(c
+            .stamp
+            .as_deref()
+            .is_some_and(|s| s.starts_with("sha256-c1:")));
         assert!(Claim::parse("x", &ok.replace("chisel:", "jest:")).is_err());
         assert!(Claim::parse("x", &ok.replace("author: main", "author: main\nauthor: x")).is_err());
         assert!(Claim::parse(
@@ -383,6 +637,17 @@ mod tests {
         )
         .is_err());
         assert!(Claim::parse("x", "---\nsummary: s\n").is_err());
+
+        // Rule 5: unknown well-formed frontmatter keys are preserved verbatim,
+        // and outside edits mark `drifted = true`.
+        let with_extra = ok.replace("author: main", "author: main\nreviewed_by: critic-1");
+        let parsed = Claim::parse("retry-passes", &with_extra).unwrap();
+        assert!(parsed.drifted);
+        assert_eq!(parsed.extra.len(), 1);
+        assert_eq!(parsed.extra[0].key, "reviewed_by");
+        let re_rendered = parsed.render();
+        assert!(re_rendered.contains("author: main\nreviewed_by: critic-1\n"));
+        assert!(!Claim::parse("retry-passes", &re_rendered).unwrap().drifted);
     }
 
     #[test]

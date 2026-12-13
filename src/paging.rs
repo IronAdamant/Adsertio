@@ -17,6 +17,7 @@ pub struct Query<'a> {
     pub filter: Option<Vec<&'a str>>,
     pub after: Option<(String, String)>,
     pub compact: bool,
+    pub staged: bool,
     /// `id` selected one claim. `after` does not apply, and the count is that claim.
     pub scoped: bool,
 }
@@ -58,7 +59,7 @@ pub fn assemble(
     let mut finished = true;
     let take = query.limit.unwrap_or(usize::MAX);
     for claim in claims {
-        let viewed = verdict::view(project, claim);
+        let viewed = verdict::view_with_mode(project, claim, query.staged);
         let keep = query
             .filter
             .as_ref()
@@ -131,6 +132,7 @@ pub struct Hint<'a> {
     pub verdict: Option<&'a str>,
     pub states: Vec<&'a str>,
     pub compact: bool,
+    pub staged: bool,
     pub author: Option<&'a str>,
     pub tag: Option<&'a str>,
 }
@@ -178,6 +180,9 @@ fn call(args: &Hint<'_>, limit: usize, after: &str) -> String {
     }
     if args.compact {
         fields.push("\"compact\":true".to_string());
+    }
+    if args.staged {
+        fields.push("\"staged\":true".to_string());
     }
     fields.push(format!("\"limit\":{limit}"));
     fields.push(format!("\"after\":\"{}\"", json_escape(after)));

@@ -53,6 +53,7 @@ fn evidence(pointer: &str, state: State, detail: impl Into<String>) -> Evidence 
         commits: Vec::new(),
         trees: Vec::new(),
         malformed: false,
+        principal: None,
     }
 }
 

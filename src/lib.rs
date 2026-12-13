@@ -2,6 +2,7 @@
 //! that Trammel, Chisel and Probatio left on disk, and the rules Relatum keeps.
 //! Standard library only. See basis.md for the design and SPEC.md for the format.
 
+pub mod attestation;
 pub mod cache;
 pub mod chisel;
 pub mod chisel_idx;
@@ -22,6 +23,8 @@ pub mod probatio;
 pub mod read;
 pub mod relatum;
 pub mod selector;
+pub mod sigillum_core;
+pub mod sigillum_ev;
 pub mod store;
 pub mod tool;
 pub mod tools;
@@ -34,7 +37,7 @@ pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 pub static SERVER: mcp::Server = mcp::Server {
     name: "adsertio",
     version: VERSION,
-    instructions: "State a result so it can be checked, instead of being taken on your word: adsertio_claim (claims: [{summary, evidence}], one call; the first call creates the store). A pointer is tool:path#selector into Trammel, Chisel, Probatio or Relatum files. adsertio_attach adds pointers later; adsertio_view says verified, refuted or unverified. adsertio_guide has a hand-back example and predictions; adsertio_doctor finds problems.",
+    instructions: "State a result so it can be checked, instead of being taken on your word: adsertio_claim (claims: [{summary, evidence}], one call; the first call creates the store). A pointer is tool:path#selector into Trammel, Chisel, Probatio, Relatum, Sigillum or attestation files. adsertio_attach adds pointers or finding_state; adsertio_view says verified, refuted or unverified. adsertio_guide explains rules; adsertio_doctor finds problems.",
     tools: tools::TOOLS,
     groups: tools::GROUPS,
     project: store::project_dir,
