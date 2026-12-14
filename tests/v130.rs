@@ -589,6 +589,113 @@ fn the_hook_view_lists_only_open_claims_and_wraps_for_hosts() {
     assert_eq!(cli(&dir, &["view", "--wrap"]).status.code(), Some(2));
 }
 
+#[test]
+fn the_agy_hook_is_valid_json_and_wraps_for_agy() {
+    use std::io::Write;
+    use std::process::Stdio;
+
+    let dir = project("v130-hook-agy");
+    let elsewhere = project("v130-hook-agy-elsewhere");
+    init(&dir);
+    let out = cli(&dir, &["hook", "--host", "agy"]);
+    assert!(out.status.success(), "{}", text(&out));
+    let snippet = String::from_utf8(out.stdout).unwrap();
+    assert!(snippet.contains(".agents/hooks.json"), "{snippet}");
+    let doc = json::parse(&json_part(&snippet)).expect("the agy snippet is JSON");
+    let start = doc
+        .get("adsertio")
+        .and_then(|o| o.get("SessionStart"))
+        .and_then(Value::as_array)
+        .expect("adsertio.SessionStart flat array");
+    assert_eq!(start.len(), 1);
+    assert_eq!(start[0].get("type").and_then(Value::as_str), Some("command"));
+    let command = start[0]
+        .get("command")
+        .and_then(Value::as_str)
+        .unwrap()
+        .to_string();
+    assert_eq!(
+        command,
+        "adsertio view --compact --states unverified --states refuted --limit 50 --if-store --wrap agy"
+    );
+    no_shell_syntax(&command);
+
+    let out = cli(&dir, &["claim", "--summary", "Open claim", "--id", "open"]);
+    assert!(out.status.success(), "{}", text(&out));
+
+    let run_with_stdin = |cwd: &Path, stdin: &str| {
+        let mut child = Command::new(CLI)
+            .args([
+                "view",
+                "--compact",
+                "--states",
+                "unverified",
+                "--states",
+                "refuted",
+                "--limit",
+                "50",
+                "--if-store",
+                "--wrap",
+                "agy",
+            ])
+            .current_dir(cwd)
+            .env_remove("ADSERTIO_DIR")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        child
+            .stdin
+            .take()
+            .unwrap()
+            .write_all(stdin.as_bytes())
+            .unwrap();
+        child.wait_with_output().unwrap()
+    };
+
+    let dir_str = dir.display().to_string();
+    for stdin in [
+        Value::obj(vec![
+            ("hookEventName", Value::str("SessionStart")),
+            ("conversationId", Value::str("conv-1")),
+            ("cwd", Value::str(&dir_str)),
+        ])
+        .to_json(),
+        Value::obj(vec![
+            ("hookEventName", Value::str("SessionStart")),
+            ("conversationId", Value::str("conv-2")),
+            ("workspacePaths", Value::Array(vec![Value::str(&dir_str)])),
+        ])
+        .to_json(),
+    ] {
+        let out = run_with_stdin(&elsewhere, &stdin);
+        assert!(out.status.success(), "{}", text(&out));
+        let doc = json::parse(String::from_utf8_lossy(&out.stdout).trim()).unwrap();
+        let msg = doc
+            .get("injectSteps")
+            .and_then(Value::as_array)
+            .and_then(|a| a.first())
+            .and_then(|s| s.get("systemMessage"))
+            .and_then(|s| s.get("systemMessage"))
+            .and_then(Value::as_str)
+            .expect("injectSteps[0].systemMessage.systemMessage");
+        assert!(msg.contains("\"open\""), "{msg}");
+        assert!(msg.contains("do not repeat one from memory"), "{msg}");
+    }
+
+    // Without a .adsertio store, --if-store --wrap agy prints `{}` and exits 0.
+    let nostore_stdin = Value::obj(vec![
+        ("hookEventName", Value::str("SessionStart")),
+        ("conversationId", Value::str("conv-3")),
+        ("cwd", Value::str(elsewhere.display().to_string())),
+    ])
+    .to_json();
+    let out = run_with_stdin(&elsewhere, &nostore_stdin);
+    assert!(out.status.success(), "{}", text(&out));
+    assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), "{}");
+}
+
 // Doctor.
 
 fn doctor(dir: &Path, args: &[&str]) -> (i32, Value) {
