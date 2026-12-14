@@ -608,7 +608,10 @@ fn the_agy_hook_is_valid_json_and_wraps_for_agy() {
         .and_then(Value::as_array)
         .expect("adsertio.SessionStart flat array");
     assert_eq!(start.len(), 1);
-    assert_eq!(start[0].get("type").and_then(Value::as_str), Some("command"));
+    assert_eq!(
+        start[0].get("type").and_then(Value::as_str),
+        Some("command")
+    );
     let command = start[0]
         .get("command")
         .and_then(Value::as_str)
