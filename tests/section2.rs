@@ -1024,7 +1024,32 @@ fn rule5_extra_frontmatter_and_stamp_drift_and_no_read_creation() {
         "{doc_out}"
     );
 
-    // Attach rewrites the claim: preserves `reviewed_by: critic-7` in place, updates stamp, clears drifted!
+    // Attach MUST REFUSE to launder a drifted claim (exits non-zero, preserves drifted file)
+    let (code, _, err) = cli_out(
+        &dir,
+        &[
+            "attach",
+            "--id",
+            "stamped",
+            "--evidence",
+            "probatio:.probatio/run",
+        ],
+    );
+    assert_ne!(code, 0, "attach unexpectedly laundered drifted claim");
+    assert!(err.contains("drifted"), "{err}");
+    assert!(
+        Claim::parse("stamped", &fs::read_to_string(&path).unwrap())
+            .unwrap()
+            .drifted
+    );
+
+    // A newer writer that re-stamps with an unknown key `reviewed_by: critic-7` is NOT drifted;
+    // attach preserves `reviewed_by: critic-7` in place and updates the stamp.
+    let mut newer = Claim::parse("stamped", &edited).unwrap();
+    let restamped = newer.seal();
+    fs::write(&path, &restamped).unwrap();
+    assert!(!Claim::parse("stamped", &restamped).unwrap().drifted);
+
     let (code, _, err) = cli_out(
         &dir,
         &[

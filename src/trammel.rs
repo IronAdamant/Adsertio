@@ -42,8 +42,8 @@ pub fn evaluate(project: &Path, pointer: &str) -> Evidence {
             let mut found = evidence(pointer, state, detail);
             if found.state == State::Pass {
                 found.at = stamp.at;
-                found.commits = stamp.commits;
-                found.trees = stamp.trees;
+                found.provenance = stamp.provenance;
+                found.untracked_provenance = stamp.untracked;
                 found.malformed = stamp.malformed;
             }
             found
@@ -58,8 +58,8 @@ fn evidence(pointer: &str, state: State, detail: impl Into<String>) -> Evidence 
         state,
         detail: detail.into(),
         at: None,
-        commits: Vec::new(),
-        trees: Vec::new(),
+        provenance: Vec::new(),
+        untracked_provenance: false,
         malformed: false,
         principal: None,
         canonical_signers: false,
@@ -72,8 +72,8 @@ fn judge(
 ) -> Result<(State, String, crate::trammel_idx::Stamp), String> {
     let bare = crate::trammel_idx::Stamp {
         at: None,
-        commits: Vec::new(),
-        trees: Vec::new(),
+        provenance: Vec::new(),
+        untracked: false,
         malformed: false,
     };
     match sel {

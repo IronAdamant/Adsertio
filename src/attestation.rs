@@ -22,7 +22,7 @@ use crate::fsx;
 use crate::json::Value;
 use crate::read::{self, ReadError};
 use crate::selector;
-use crate::verdict::{Evidence, State};
+use crate::verdict::{Evidence, Provenance, State};
 use std::path::Path;
 
 pub const TOOL_LEDGER_STATUSES: &[&str] = &[
@@ -66,8 +66,8 @@ fn evidence(pointer: &str, state: State, detail: impl Into<String>) -> Evidence 
         state,
         detail: detail.into(),
         at: None,
-        commits: Vec::new(),
-        trees: Vec::new(),
+        provenance: Vec::new(),
+        untracked_provenance: false,
         malformed: false,
         principal: None,
         canonical_signers: false,
@@ -179,15 +179,8 @@ fn attach_provenance(doc: &Value, ev: &mut Evidence) {
     if at_bad || commit_bad || tree_bad {
         ev.malformed = true;
     }
-    match (commit, tree) {
-        (Some(c), t) => {
-            ev.commits.push(c);
-            ev.trees.push(t);
-        }
-        (None, Some(t)) => {
-            ev.trees.push(Some(t));
-        }
-        (None, None) => {}
+    if commit.is_some() || tree.is_some() {
+        ev.provenance.push(Provenance { commit, tree });
     }
 }
 

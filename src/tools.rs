@@ -678,6 +678,16 @@ fn attach_one(
         let text = fsx::read_strict(&path)?;
         let mut claim = Claim::parse(id, &text)
             .map_err(|e| format!("corrupt claim {id} ({}): {e}", path.display()))?;
+        if claim.drifted {
+            let why = if claim.stamp.is_none() {
+                "its stamp line is missing"
+            } else {
+                "it was edited outside adsertio"
+            };
+            return Err(format!(
+                "claim \"{id}\" is drifted ({why}); refusing to attach and overwrite its stamp. Repair or recreate the claim first (adsertio check lists drifted claims)."
+            ));
+        }
         for pointer in incoming {
             if claim.evidence.iter().any(|kept| kept == pointer) {
                 return Err(format!(
@@ -1036,7 +1046,7 @@ fn json_escape(text: &str) -> String {
 
 fn ingest_report(a: &Args) -> Result<Value, String> {
     let file = a.str("file").ok_or("missing required argument: file")?;
-    let res = crate::ingest::ingest_file(file, a.str("author"))?;
+    let res = crate::ingest::ingest_file_mcp(file, a.str("author"))?;
     Ok(res.to_value())
 }
 
@@ -1235,7 +1245,7 @@ fn guide(_a: &Args) -> Result<Value, String> {
         (
             "findings",
             Value::str(
-                "Findings use severity (p0, p1, p2) and finding_state (open, resolved, partial, regressed, disproven). Blocking p0/p1 findings cannot be marked disproven without a fresh passing receipt (trammel, chisel, or probatio tied to HEAD) or an independent detached OpenSSH signature verified against your signers file (principal != author). A regressed finding refutes the claim; open and partial findings stay unverified.",
+                "Findings use severity (p0, p1, p2) and finding_state (open, resolved, partial, regressed, disproven). Blocking p0/p1 findings cannot be marked disproven without a fresh passing receipt (trammel or probatio tied to HEAD, with no failing evidence) or an independent detached OpenSSH signature verified against your signers file (principal != author). Chisel pointers and self-authored attestations do not unlock disproven. A regressed finding refutes the claim; open and partial findings stay unverified.",
             ),
         ),
         (

@@ -8,10 +8,12 @@ use crate::json::{JsonError, Kind, Number, Parser, Value};
 use crate::read::{self, ReadError};
 use std::collections::{HashMap, HashSet};
 
+use crate::verdict::Provenance;
+
 pub struct Stamp {
     pub at: Option<f64>,
-    pub commits: Vec<String>,
-    pub trees: Vec<Option<String>>,
+    pub provenance: Vec<Provenance>,
+    pub untracked: bool,
     pub malformed: bool,
 }
 
@@ -19,8 +21,8 @@ impl Stamp {
     fn empty() -> Stamp {
         Stamp {
             at: None,
-            commits: Vec::new(),
-            trees: Vec::new(),
+            provenance: Vec::new(),
+            untracked: false,
             malformed: false,
         }
     }
@@ -370,8 +372,8 @@ fn stamp_of(
     if bad_time {
         return Stamp {
             at: None,
-            commits: Vec::new(),
-            trees: Vec::new(),
+            provenance: Vec::new(),
+            untracked: false,
             malformed: true,
         };
     }
@@ -398,28 +400,28 @@ fn stamp_of(
     if bad_commit || bad_tree {
         return Stamp {
             at,
-            commits: Vec::new(),
-            trees: Vec::new(),
+            provenance: Vec::new(),
+            untracked: false,
             malformed: true,
         };
     }
-    let (commits, trees) = match (commit, tree) {
-        (Some(c), t) => (vec![c], vec![t]),
-        (None, Some(t)) => (Vec::new(), vec![Some(t)]),
-        (None, None) => (Vec::new(), Vec::new()),
+    let (provenance, untracked) = if commit.is_some() || tree.is_some() {
+        (vec![Provenance { commit, tree }], false)
+    } else {
+        (Vec::new(), true)
     };
     Stamp {
         at,
-        commits,
-        trees,
+        provenance,
+        untracked,
         malformed: false,
     }
 }
 
 fn merge_stamp(into: &mut Stamp, step: &Stamp) {
     into.at = older(into.at, step.at);
-    into.commits.extend(step.commits.iter().cloned());
-    into.trees.extend(step.trees.iter().cloned());
+    into.provenance.extend(step.provenance.iter().cloned());
+    into.untracked |= step.untracked;
     into.malformed |= step.malformed;
 }
 
@@ -651,8 +653,8 @@ fn ready<'a, T>(rows: &'a Rows<T>, name: &str) -> Result<&'a T, String> {
 fn clone_stamp(stamp: &Stamp) -> Stamp {
     Stamp {
         at: stamp.at,
-        commits: stamp.commits.clone(),
-        trees: stamp.trees.clone(),
+        provenance: stamp.provenance.clone(),
+        untracked: stamp.untracked,
         malformed: stamp.malformed,
     }
 }

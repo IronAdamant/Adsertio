@@ -20,14 +20,14 @@ One std-only Rust crate: the `adsertio` CLI and the `adsertio-mcp` stdio server 
 | `src/relatum.rs` | Relatum note adapter (`active`/`superseded`/`draft` frontmatter rules) |
 | `src/sigillum_core.rs` | **FROZEN** verbatim copy of Sigillum core (`sha256-c1` / `sha256`, verified by `tests/sigillum_copy.rs`) |
 | `src/trust.rs` | Account signers file (`<os-home>/.config/sigillum/allowed_signers`, ignoring `HOME`/`USERPROFILE`), system `ssh-keygen` discovery, cleared-env execution, Windows plain-path stripping |
-| `src/sigillum_ev.rs` | `sigillum:` adapter (file stamp, manifest + `#strict`, detached OpenSSH `#sig:` via system `ssh-keygen` against the user's signers file) |
+| `src/sigillum_ev.rs`, `src/sigillum_sig.rs` | `sigillum:` adapter (file stamp, manifest + `#strict`, detached OpenSSH `#sig:` via system `ssh-keygen` against the user's signers file) |
 | `src/attestation.rs` | `attestation:` JSON adapter (optional `#<gate>`, file/test counts, 5-state `tool_ledger`; failures refute, passing self-authored JSON returns `inconclusive`) |
 | `src/ingest.rs` | `ingest-report` parser and idempotent claim creator for `verified:` hand-back lines |
 | `src/claim.rs`, `src/store.rs` | Claim frontmatter parsing/writing, `stamp: sha256-c1:...` & drift detection (missing stamp stays drifted), unknown-key preservation, `severity`/`finding_state` |
 | `src/fresh.rs`, `src/cache.rs` | Timestamp/commit/tested-tree freshness, `--staged` (`git write-tree`) mode, per-call snapshot & git cache |
 | `src/verdict.rs`, `src/paging.rs` | Pointer `State`, `Verdict::combine`, blocking-finding disproof gate, finding remediation states, `after` cursor paging |
 | `src/tool.rs`, `src/tools.rs`, `src/mcp.rs`, `src/groups.rs` | 7 MCP tools (`adsertio_claim`, `adsertio_view`, `adsertio_attach`, `adsertio_ingest_report`, `adsertio_ls`, `adsertio_doctor`, `adsertio_guide`), strict validation, stdio server, `agent-tools` group parsing |
-| `src/cli.rs`, `src/hook.rs`, `src/doctor.rs` | CLI flag parser (`ingest-report`, `ready --json` with signers/verifier), `adsertio hook --host claude|cursor|agy|generic` + `--wrap`, `adsertio doctor [--fix]` |
+| `src/cli.rs`, `src/cli_cmd.rs`, `src/hook.rs`, `src/doctor.rs` | CLI flag parser (`ingest-report`, `ready --json` with signers/verifier), `adsertio hook --host claude|cursor|agy|generic` + `--wrap`, `adsertio doctor [--fix]` |
 
 ## Hard Invariants
 
@@ -51,8 +51,8 @@ One std-only Rust crate: the `adsertio` CLI and the `adsertio-mcp` stdio server 
 
 - **Blocking Finding Disproof Lock (`src/verdict.rs`, `src/trust.rs`, `src/sigillum_ev.rs`):**
   - Claim frontmatter fields: optional `severity: p0|p1|p2` and `finding_state: open|resolved|partial|regressed|disproven`.
-  - Blocking findings (`p0`/`p1`) require independent disproof authority to hold `finding_state: disproven`: either a fresh `Pass` receipt from `trammel:`, `chisel:`, or `probatio:` carrying a git commit or tree matched against `HEAD`, OR a fresh `Pass` detached `sigillum:` signature verified against the account's signers file (`<os-home>/.config/sigillum/allowed_signers`, no `@<signers>` override, no symlinks) whose verified `principal != claim.author`.
-  - Enforced at write-time (`check_disproof_authority` on `claim`/`attach`) and re-verified at view-time (`view_with_mode` downgrades unauthorized `disproven` on disk to `verdict: refuted`, `finding_state: open`). Self-authored `attestation:` JSON files and `relatum:` notes never grant disproof authority.
+  - Blocking findings (`p0`/`p1`) require independent disproof authority to hold `finding_state: disproven` (and no evidence item may fail): either a fresh `Pass` receipt from `trammel:` (`plan`/`step`) or `probatio:` carrying verified paired `(commit, tree)` provenance matched against `HEAD` on every step/record, OR a fresh `Pass` detached `sigillum:` signature verified against the account's signers file (`<os-home>/.config/sigillum/allowed_signers`, no `@<signers>` override, no symlinks) whose verified `principal != claim.author`.
+  - Enforced at write-time (`check_disproof_authority` on `claim`/`attach`) and re-verified at view-time (`view_with_mode` downgrades unauthorized `disproven` on disk to `verdict: refuted`, `finding_state: open`). Self-authored `attestation:` JSON files, `chisel:` pointers (whose `record_result` writes caller-asserted passes in the same format as `chisel run`), and `relatum:` notes never grant disproof authority.
 - **Finding Remediation States (`src/verdict.rs`):**
   - `regressed` -> `verdict: refuted` (`reason: "finding regressed"`).
   - `open` or `partial` -> caps `verified` to `unverified`.
@@ -68,7 +68,7 @@ One std-only Rust crate: the `adsertio` CLI and the `adsertio-mcp` stdio server 
 - **Probatio `run.json` Provenance (`src/probatio.rs`):**
   - Extracts optional `git_commit`, `git_tree`, `timestamp` from `<run>/run.json` into freshness checks while keeping older runs compatible for non-blocking claims.
 - **Claim Stamps & Unknown-Key Round-Tripping (`src/claim.rs`):**
-  - Automatically stamps written claims with `stamp: sha256-c1:...`; detects post-write tampering or deleted `stamp:` lines via `drifted: true`; preserves well-formed unknown frontmatter keys verbatim in relative order on rewrite.
+  - Automatically stamps written claims with `stamp: sha256-c1:...`; detects post-write tampering or deleted `stamp:` lines via `drifted: true`; `adsertio attach` refuses to overwrite drifted claims; preserves well-formed unknown frontmatter keys on validly stamped claims verbatim in relative order on rewrite.
 - **AGY Hooks (`src/hook.rs`):**
   - `adsertio hook --host agy` and `adsertio view --wrap agy`.
 

@@ -32,7 +32,7 @@ The verdict is **never saved to disk**. It is recalculated on the spot every tim
 ### Everyday examples
 
 - **Honest task hand-backs:** A builder finishes a feature and records its claims in one call. When the reviewer opens the branch, Adsertio immediately confirms whether the tests actually passed on the exact code in `HEAD` (or currently staged for commit).
-- **No hand-waving critical findings:** If a reviewer logs a blocking (`p0` or `p1`) defect, an assistant cannot dismiss it as "disproven" with prose or a self-authored JSON file. Adsertio refuses the dismissal unless a fresh Trammel, Chisel, or Probatio receipt tied to `HEAD` passes, or a separate trusted signer signs off against your signers file (`~/.config/sigillum/allowed_signers`).
+- **No hand-waving critical findings:** If a reviewer logs a blocking (`p0` or `p1`) defect, an assistant cannot dismiss it as "disproven" with prose, a self-authored JSON file, or a Chisel `record_result` entry. Adsertio refuses the dismissal unless a fresh Trammel or Probatio receipt tied to `HEAD` passes (with no failing evidence), or a separate trusted signer signs off against your signers file (`~/.config/sigillum/allowed_signers`).
 - **Ingesting hand-back reports:** `adsertio ingest-report --file <report> --author <agent>` (or MCP `adsertio_ingest_report`) reads `verified:` lines from a report, turns each into a claim, checks verifiable pointers immediately, and leaves everything else unverified.
 - **Tracking review fixes:** Findings track their real remediation state (`open`, `partial`, `resolved`, `regressed`, `disproven`), so a partially fixed or regressed issue never sneaks through as "verified".
 - **Surviving chat compaction:** A lightweight session hook shows the assistant every still-open or refuted claim at startup and after compaction so it never repeats outdated verdicts from memory.
@@ -63,7 +63,7 @@ The only external programs Adsertio invokes are:
 ### Verification, Findings & Report Ingestion
 
 1. **Report ingestion (`src/ingest.rs`):**
-   - `adsertio ingest-report --file <path> [--author <agent>] [--json]` and MCP `adsertio_ingest_report` parse `verified: <statement> [| evidence: <pointer>]` lines (any case, optional list marker), create the store on first use, attach valid pointers and check them immediately, leave missing or non-pointer evidence unverified, and skip already-ingested lines on re-run.
+   - `adsertio ingest-report --file <path> [--author <agent>] [--json]` and MCP `adsertio_ingest_report` parse `verified: <statement> [| evidence: <pointer>]` lines outside fenced code blocks (any case, optional list marker), validate and read the report before creating the store on first use (MCP restricts paths to regular non-symlink files inside the project), attach valid pointers and check them immediately, leave missing or non-pointer evidence unverified, and skip already-ingested lines on re-run.
 2. **`sigillum:` evidence adapter (`src/sigillum_ev.rs`, `src/trust.rs`) & frozen `src/sigillum_core.rs`:**
    - `sigillum:<file>@<stamp>`: verifies one project-relative file against a `sha256-c1:` or `sha256:` stamp via the embedded verbatim copy of Sigillum's core (`tests/sigillum_copy.rs` verifies its stamp and conformance vectors).
    - `sigillum:file:<manifest>@<stamp>[#strict]`: verifies the manifest stamp, checks every format-1 `<stamp>  <path>` entry on disk, and with `#strict` fails closed if unlisted regular files exist under the project root.
@@ -72,10 +72,10 @@ The only external programs Adsertio invokes are:
    - `attestation:<path>[#<gate>]`: validates a JSON attestation object (`<= 64 MiB`), optional `"gate"` selector, file and test counts (`exit_code`, `scanned_file_count`, `skipped_file_count`, `skipped_rule_count`, `skipped_test_count`, `executed_test_count`, `expected_test_count`), and 5-state `tool_ledger` (`PASS`, `FAIL`, `NOT_INSTALLED`, `UNSUPPORTED_ENV`, `NOT_RUN`). Failures still refute a claim (`fail`), while an unsigned self-authored JSON file never produces `pass` (`inconclusive`, leaving the claim `unverified`).
 4. **Blocking finding disproof lock (`src/verdict.rs`, `src/trust.rs`):**
    - Claims accept optional `severity` (`p0` | `p1` | `p2`) and `finding_state` (`open` | `resolved` | `partial` | `regressed` | `disproven`).
-   - Blocking findings (`p0`/`p1`) cannot enter `finding_state: disproven` (refused at write-time in `claim`/`attach`, and downgraded at view-time to `verdict: refuted`, `finding_state: open` if edited on disk) without either:
-     - a fresh passing receipt from `trammel:`, `chisel:`, or `probatio:` carrying a git commit or tree matched against `HEAD`, OR
+   - Blocking findings (`p0`/`p1`) cannot enter `finding_state: disproven` (refused at write-time in `claim`/`attach`, and downgraded at view-time to `verdict: refuted`, `finding_state: open` if edited on disk) when any evidence item fails, or without either:
+     - a fresh passing receipt from `trammel:` (`plan`/`step`) or `probatio:` carrying a paired git commit/tree matched against `HEAD` on every step/record, OR
      - a fresh passing detached `sigillum:` signature verified against your signers file (`<os-home>/.config/sigillum/allowed_signers`) whose verified signer `principal` differs from `claim.author`.
-   - Self-authored `attestation:` JSON files, `relatum:` notes, and file hashes alone never unlock `disproven`.
+   - Self-authored `attestation:` JSON files, `chisel:` pointers (because Chisel's `record_result` writes caller-asserted passes in the same format as `chisel run`), `relatum:` notes, and file hashes alone never unlock `disproven`.
    - Limits: an agent with a shell can still write a file itself or run another program; the lock covers what the installed Adsertio tool does regardless of arguments, environment variables, and store contents. Protecting `<os-home>/.config/sigillum/` from agent writes is enforced by the host harness's protected-files gate.
 5. **Finding remediation states (`src/verdict.rs`):**
    - `finding_state: regressed` forces `verdict: refuted` (`finding regressed`).
@@ -86,8 +86,8 @@ The only external programs Adsertio invokes are:
 7. **Probatio `run.json` provenance freshness (`src/probatio.rs`):**
    - Reads optional provenance (`git_commit`, `git_tree`, `timestamp`) from Probatio 0.13.0+ `run.json` so mutation runs participate in commit, tree, and `--staged` freshness checks (older `run.json` files without provenance remain compatible for non-blocking claims).
 8. **Claim stamps & forward-compatible frontmatter (`src/claim.rs`):**
-   - Written claims include `stamp: sha256-c1:...` covering the canonical claim minus the `stamp:` line. Manual edits or deleting the `stamp:` line set `drifted: true` in `view`, `ls`, and `check`.
-   - Unknown frontmatter keys written by newer versions are preserved verbatim in original file order on rewrite with warnings instead of failing or dropping fields.
+   - Written claims include `stamp: sha256-c1:...` covering the canonical claim minus the `stamp:` line. Manual edits or deleting the `stamp:` line set `drifted: true` in `view`, `ls`, and `check`, and `adsertio attach` refuses to overwrite or re-seal a drifted claim.
+   - Unknown frontmatter keys written by newer versions (with a valid stamp) are preserved verbatim in original file order on rewrite with warnings instead of failing or dropping fields.
 9. **Antigravity (AGY) hook & wrapper support (`src/hook.rs`):**
    - `adsertio hook --host agy` prints a `SessionStart` JSON snippet for `.agents/hooks.json` (or `~/.gemini/config/hooks.json`), and `adsertio view --wrap agy` emits AGY's native hook wrapper JSON.
 

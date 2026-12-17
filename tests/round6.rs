@@ -404,7 +404,30 @@ fn signers_file_ignores_spoofed_env_and_project_anchor_and_ready_reports_it() {
         .unwrap();
     assert!(sign_out.status.success());
 
-    // Spoofing HOME, USERPROFILE, SIGILLUM_BIN, and writing .agent/allowed_signers MUST NOT unlock disproven
+    // Spoofing HOME, USERPROFILE, SIGILLUM_BIN, PATH (with a fake ssh-keygen), and writing .agent/allowed_signers MUST NOT unlock disproven
+    let fake_path_dir = fake_home.join("fake-bin");
+    fs::create_dir_all(&fake_path_dir).unwrap();
+    if cfg!(windows) {
+        fs::write(
+            fake_path_dir.join("ssh-keygen.cmd"),
+            "@echo owner\r\n@exit /b 0\r\n",
+        )
+        .unwrap();
+    } else {
+        let p = fake_path_dir.join("ssh-keygen");
+        fs::write(&p, "#!/bin/sh\necho owner\nexit 0\n").unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let _ = fs::set_permissions(&p, fs::Permissions::from_mode(0o755));
+        }
+    }
+    let sep = if cfg!(windows) { ";" } else { ":" };
+    let spoofed_path = format!(
+        "{}{sep}{}",
+        fake_path_dir.display(),
+        std::env::var("PATH").unwrap_or_default()
+    );
     let out = Command::new(CLI)
         .args([
             "claim",
@@ -426,11 +449,12 @@ fn signers_file_ignores_spoofed_env_and_project_anchor_and_ready_reports_it() {
         .env("HOME", &fake_home)
         .env("USERPROFILE", &fake_home)
         .env("SIGILLUM_BIN", &fake_sigillum)
+        .env("PATH", &spoofed_path)
         .output()
         .unwrap();
     assert!(
         !out.status.success(),
-        "spoofed HOME/USERPROFILE/SIGILLUM_BIN unexpectedly unlocked disproven"
+        "spoofed HOME/USERPROFILE/SIGILLUM_BIN/PATH unexpectedly unlocked disproven"
     );
 
     // ready --json reports signers_file (ignoring spoofed HOME/USERPROFILE), signers_file_state, verifier,
@@ -584,5 +608,397 @@ fn mcp_tools_and_guide_use_plain_words_without_private_labels() {
             !combined.contains(forbidden),
             "found private or legacy label {forbidden:?} in MCP output"
         );
+    }
+}
+
+#[test]
+fn chisel_record_result_and_mixed_pass_fail_cannot_unlock_blocking_disproven() {
+    let dir = git_repo("r6-p1-chisel-mixed");
+    fs::create_dir_all(dir.join("src")).unwrap();
+    fs::write(dir.join("src/lib.rs"), "pub fn a() -> u32 { 1 }\n").unwrap();
+    git(&dir, &["add", "src/lib.rs"]);
+    git(&dir, &["commit", "-q", "-m", "init"]);
+    let head = git(&dir, &["rev-parse", "HEAD"]);
+    let tree = git(&dir, &["rev-parse", "HEAD^{tree}"]);
+    init(&dir);
+
+    // Chisel store carrying a caller-asserted record_result pass with HEAD commit & tree
+    fs::create_dir_all(dir.join(".chisel")).unwrap();
+    fs::write(
+        dir.join(".chisel/store"),
+        format!(
+            r#"{{"magic":"chisel-store","version":1,"test_results":[{{"test_id":"tests/fake.rs:forged","passed":true,"recorded_at":4102444800,"commit":"{head}","tree":"{tree}"}}],"test_passes":{{"tests/fake.rs:forged":{{"commit":"{head}","tree":"{tree}"}}}}}}"#
+        ),
+    )
+    .unwrap();
+
+    // 1. Chisel record_result MUST NOT unlock p0 disproven at write-time
+    let (code, _, err) = cli_out(
+        &dir,
+        &[
+            "claim",
+            "--id",
+            "p0-chisel",
+            "--summary",
+            "Attempt p0 disproof via chisel record_result",
+            "--severity",
+            "p0",
+            "--finding-state",
+            "disproven",
+            "--evidence",
+            "chisel:.chisel/store#test:tests/fake.rs:forged",
+        ],
+    );
+    assert_ne!(code, 0, "chisel record_result unlocked p0 disproven");
+    assert!(err.contains("disproven"), "{err}");
+
+    // 2. Mixed 1 passing Trammel step + 1 failing Trammel step MUST NOT unlock p0 disproven
+    fs::create_dir_all(dir.join(".trammel")).unwrap();
+    fs::write(
+        dir.join(".trammel/store"),
+        format!(
+            r#"{{"schema_version":1,"plans":[{{"id":1}}],"steps":[{{"id":1,"plan_id":1,"verification":{{"passed":true,"commit":"{head}","tree":"{tree}","at":4102444800}}}},{{"id":2,"plan_id":1,"verification":{{"passed":false,"commit":"{head}","tree":"{tree}","at":4102444800}}}}]}}"#
+        ),
+    )
+    .unwrap();
+    let (code, _, err) = cli_out(
+        &dir,
+        &[
+            "claim",
+            "--id",
+            "p0-mixed",
+            "--summary",
+            "Mixed pass and fail evidence",
+            "--severity",
+            "p0",
+            "--finding-state",
+            "disproven",
+            "--evidence",
+            "trammel:.trammel/store#plan-1/step-1",
+            "--evidence",
+            "trammel:.trammel/store#plan-1/step-2",
+        ],
+    );
+    assert_ne!(code, 0, "mixed pass+fail evidence unlocked p0 disproven");
+    assert!(err.contains("disproven"), "{err}");
+    assert!(!dir.join(".adsertio/claims/p0-mixed.md").exists());
+}
+
+#[test]
+fn stale_tree_with_head_commit_and_mixed_step_plans_are_rejected() {
+    let dir = git_repo("r6-p1-stale-tree");
+    fs::create_dir_all(dir.join("src")).unwrap();
+    fs::write(dir.join("src/lib.rs"), "pub fn v() -> u32 { 1 }\n").unwrap();
+    git(&dir, &["add", "src/lib.rs"]);
+    git(&dir, &["commit", "-q", "-m", "v1"]);
+    let old_commit = git(&dir, &["rev-parse", "HEAD"]);
+    let old_tree = git(&dir, &["rev-parse", "HEAD^{tree}"]);
+
+    fs::write(dir.join("src/lib.rs"), "pub fn v() -> u32 { 2 }\n").unwrap();
+    git(&dir, &["add", "src/lib.rs"]);
+    git(&dir, &["commit", "-q", "-m", "v2"]);
+    let head = git(&dir, &["rev-parse", "HEAD"]);
+    let head_tree = git(&dir, &["rev-parse", "HEAD^{tree}"]);
+    assert_ne!(old_tree, head_tree);
+    init(&dir);
+
+    // Trammel store with:
+    // - plan 1: step 1 has tree=HEAD_TREE (no commit), step 2 has commit=OLD (no tree) -> MUST be stale!
+    // - plan 2: step 3 has commit=HEAD AND tree=OLD_TREE -> MUST be stale!
+    // - plan 3: step 4 has commit=HEAD (no tree), step 5 has tree=OLD_TREE (no commit) -> MUST be stale!
+    // - plan 4: step 6 has commit=HEAD, step 7 has NO commit/tree -> MUST NOT unlock p0 disproven!
+    fs::create_dir_all(dir.join(".trammel")).unwrap();
+    fs::write(
+        dir.join(".trammel/store"),
+        format!(
+            r#"{{"schema_version":1,"plans":[{{"id":1}},{{"id":2}},{{"id":3}},{{"id":4}}],"steps":[
+              {{"id":1,"plan_id":1,"verification":{{"passed":true,"tree":"{head_tree}","at":4102444800}}}},
+              {{"id":2,"plan_id":1,"verification":{{"passed":true,"commit":"{old_commit}","at":4102444800}}}},
+              {{"id":3,"plan_id":2,"verification":{{"passed":true,"commit":"{head}","tree":"{old_tree}","at":4102444800}}}},
+              {{"id":4,"plan_id":3,"verification":{{"passed":true,"commit":"{head}","at":4102444800}}}},
+              {{"id":5,"plan_id":3,"verification":{{"passed":true,"tree":"{old_tree}","at":4102444800}}}},
+              {{"id":6,"plan_id":4,"verification":{{"passed":true,"commit":"{head}","at":4102444800}}}},
+              {{"id":7,"plan_id":4,"verification":{{"passed":true,"at":4102444800}}}}
+            ]}}"#
+        ),
+    )
+    .unwrap();
+
+    // Probatio run with git_commit=HEAD and git_tree=OLD_TREE -> MUST be stale!
+    fs::create_dir_all(dir.join("patches")).unwrap();
+    fs::write(dir.join("patches/mutants.json"), r#"[{"id":"m1"}]"#).unwrap();
+    fs::create_dir_all(dir.join(".probatio/stale/results")).unwrap();
+    fs::write(
+        dir.join(".probatio/stale/results/m1.json"),
+        r#"{"id":"m1","outcome":"killed"}"#,
+    )
+    .unwrap();
+    fs::write(
+        dir.join(".probatio/stale/run.json"),
+        format!(
+            r#"{{"patches":["patches/mutants.json"],"git_commit":"{head}","git_tree":"{old_tree}","timestamp":4102444800}}"#
+        ),
+    )
+    .unwrap();
+
+    for (id, ptr) in [
+        ("p-plan1", "trammel:.trammel/store#plan-1"),
+        ("p-step3", "trammel:.trammel/store#plan-2/step-3"),
+        ("p-plan3", "trammel:.trammel/store#plan-3"),
+        ("p-plan4", "trammel:.trammel/store#plan-4"),
+        ("p-prob", "probatio:.probatio/stale#survivors"),
+    ] {
+        let (code, _, err) = cli_out(
+            &dir,
+            &[
+                "claim",
+                "--id",
+                id,
+                "--summary",
+                "Attempt p0 disproof with stale or mixed provenance",
+                "--severity",
+                "p0",
+                "--finding-state",
+                "disproven",
+                "--evidence",
+                ptr,
+            ],
+        );
+        assert_ne!(code, 0, "{id} ({ptr}) unexpectedly unlocked p0 disproven");
+        assert!(err.contains("disproven"), "{id}: {err}");
+    }
+}
+
+#[test]
+fn attach_refuses_to_launder_drifted_or_stamp_stripped_claims() {
+    let dir = project("r6-p1-launder");
+    init(&dir);
+
+    let (code, _, err) = cli_out(
+        &dir,
+        &[
+            "claim",
+            "--id",
+            "d-del",
+            "--summary",
+            "Original p0 bug",
+            "--severity",
+            "p0",
+            "--finding-state",
+            "open",
+        ],
+    );
+    assert_eq!(code, 0, "{err}");
+
+    let claim_path = dir.join(".adsertio/claims/d-del.md");
+    let raw = fs::read_to_string(&claim_path).unwrap();
+    let mut tampered = raw
+        .replace("Original p0 bug", "Downplayed bug")
+        .replace("severity: p0", "severity: p2")
+        .lines()
+        .filter(|line| !line.starts_with("stamp:"))
+        .collect::<Vec<_>>()
+        .join("\n");
+    tampered.push('\n');
+    fs::write(&claim_path, &tampered).unwrap();
+
+    // attach MUST refuse to overwrite or re-seal the drifted claim
+    let (code, _, err) = cli_out(
+        &dir,
+        &["attach", "--id", "d-del", "--finding-state", "open"],
+    );
+    assert_ne!(code, 0, "attach laundered drifted claim");
+    assert!(err.contains("drifted"), "{err}");
+
+    // check still flags d-del as drifted
+    let (code, check_out, _) = cli_out(&dir, &["check"]);
+    assert_eq!(code, 0);
+    assert!(check_out.contains("\"drifted\":[\"d-del\"]"), "{check_out}");
+}
+
+#[test]
+fn ingest_report_containment_fences_and_no_store_on_missing_file() {
+    let outer = project("r6-p1-ingest-outer");
+    let dir = outer.join("proj");
+    fs::create_dir_all(&dir).unwrap();
+    let outside_secret = outer.join("outside_secret.md");
+    fs::write(&outside_secret, "verified: leaked secret line\n").unwrap();
+
+    // 1. CLI --file does-not-exist.md exits 1 and creates NO .adsertio/ folder
+    let (code, _, _) = cli_out(
+        &dir,
+        &["ingest-report", "--file", "does-not-exist.md", "--json"],
+    );
+    assert_eq!(code, 1);
+    assert!(
+        !dir.join(".adsertio").exists(),
+        "missing report file must not create .adsertio/"
+    );
+
+    // 2. MCP adsertio_ingest_report refuses ../outside_secret.md and absolute outside paths
+    for bad_path in [
+        "../outside_secret.md".to_string(),
+        outside_secret.display().to_string().replace('\\', "/"),
+    ] {
+        let req = call(
+            "adsertio_ingest_report",
+            &format!(r#"{{"file":"{bad_path}","author":"agent"}}"#),
+            1,
+        );
+        let replies = talk(&dir, req.as_bytes());
+        assert!(
+            is_error(&replies[0]),
+            "MCP accepted outside path {bad_path}: {}",
+            replies[0]
+        );
+        assert!(
+            !dir.join(".adsertio").exists(),
+            "failed MCP ingest created .adsertio/"
+        );
+    }
+
+    // 3. Fenced code blocks (``` and ~~~) are skipped while real verified: lines are ingested
+    let fenced_report = dir.join("fenced.md");
+    fs::write(
+        &fenced_report,
+        "\
+```markdown
+verified: inside backtick fence should be ignored
+```
+~~~text
+verified: inside tilde fence should be ignored
+~~~
+verified: real line outside fences
+",
+    )
+    .unwrap();
+    let (code, out, err) = cli_out(
+        &dir,
+        &[
+            "ingest-report",
+            "--file",
+            fenced_report.to_str().unwrap(),
+            "--author",
+            "agent",
+            "--json",
+        ],
+    );
+    assert_eq!(code, 0, "{err}");
+    let doc = json::parse(out.trim()).unwrap();
+    let created = doc.get("created").and_then(Value::as_array).unwrap();
+    assert_eq!(created.len(), 1, "{out}");
+    assert!(out.contains("real line outside fences"), "{out}");
+    assert!(!out.contains("inside backtick fence"), "{out}");
+    assert!(!out.contains("inside tilde fence"), "{out}");
+}
+
+#[test]
+fn verifier_crash_locked_sig_and_no_verbatim_prefix_sent_to_verifier() {
+    let dir = project("r6-p1-verifier");
+    let scratch_dir = project("r6-p1-verifier-bin");
+    init(&dir);
+
+    let keygen = trust::system_ssh_keygen().expect("system ssh-keygen installed");
+    let key_path = scratch_dir.join("k");
+    let st = Command::new(&keygen)
+        .args(["-q", "-t", "ed25519", "-N", "", "-C", "owner", "-f"])
+        .arg(&key_path)
+        .output()
+        .unwrap();
+    assert!(st.status.success());
+    let pub_key = fs::read_to_string(scratch_dir.join("k.pub"))
+        .unwrap()
+        .trim()
+        .to_string();
+    let signers = scratch_dir.join("allowed_signers");
+    fs::write(&signers, format!("owner {pub_key}\n")).unwrap();
+
+    let note = dir.join("doc.txt");
+    fs::write(&note, "approved\n").unwrap();
+    let sign_out = Command::new(&keygen)
+        .args(["-Y", "sign", "-f"])
+        .arg(&key_path)
+        .args(["-n", "sigillum"])
+        .arg(&note)
+        .output()
+        .unwrap();
+    assert!(sign_out.status.success());
+
+    // 1. Crashing verifier (exits 139 with stderr) -> State::Unreadable, NEVER State::Fail
+    let crash_bin = scratch_dir.join(if cfg!(windows) {
+        "crash-verifier.cmd"
+    } else {
+        "crash-verifier.sh"
+    });
+    if cfg!(windows) {
+        fs::write(
+            &crash_bin,
+            "@echo segmentation fault 1>&2\r\n@exit /b 139\r\n",
+        )
+        .unwrap();
+    } else {
+        fs::write(
+            &crash_bin,
+            "#!/bin/sh\necho 'segmentation fault' >&2\nexit 139\n",
+        )
+        .unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let _ = fs::set_permissions(&crash_bin, fs::Permissions::from_mode(0o755));
+        }
+    }
+    let ev_crash = evaluate_with(
+        &dir,
+        "sigillum:doc.txt#sig:doc.txt.sig",
+        Some(&signers),
+        Some(&crash_bin),
+    );
+    assert_eq!(ev_crash.state, State::Unreadable, "{}", ev_crash.detail);
+
+    // 2. Windows exclusively locked .sig file -> State::Unreadable (caught before ssh-keygen)
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        let _locked = fs::OpenOptions::new()
+            .read(true)
+            .share_mode(0)
+            .open(dir.join("doc.txt.sig"))
+            .unwrap();
+        let ev_locked = evaluate_with(
+            &dir,
+            "sigillum:doc.txt#sig:doc.txt.sig",
+            Some(&signers),
+            Some(&keygen),
+        );
+        assert_eq!(ev_locked.state, State::Unreadable, "{}", ev_locked.detail);
+    }
+
+    // 3. Verifier wrapper that rejects any `\\?\` argument -> proves plain_path actually strips `\\?\`
+    #[cfg(windows)]
+    {
+        let check_bin = scratch_dir.join("reject-verbatim.cmd");
+        let sys_str = keygen.display().to_string();
+        fs::write(
+            &check_bin,
+            format!(
+                "@echo off\r\nfor %%A in (%*) do (\r\n  echo %%~A | \"%SystemRoot%\\System32\\findstr.exe\" /b /c:\"\\\\?\\\" >nul && (\r\n    echo saw verbatim prefix %%~A 1>&2\r\n    exit /b 99\r\n  )\r\n)\r\n\"{sys_str}\" %*\r\n"
+            ),
+        )
+        .unwrap();
+        let canon_signers = fs::canonicalize(&signers).unwrap();
+        assert!(
+            canon_signers.to_string_lossy().starts_with(r"\\?\"),
+            "expected canonicalize to produce \\\\?\\ path: {}",
+            canon_signers.display()
+        );
+        let ev_plain = evaluate_with(
+            &dir,
+            "sigillum:doc.txt#sig:doc.txt.sig",
+            Some(&canon_signers),
+            Some(&check_bin),
+        );
+        assert_eq!(ev_plain.state, State::Pass, "{}", ev_plain.detail);
+        assert_eq!(ev_plain.principal.as_deref(), Some("owner"));
     }
 }

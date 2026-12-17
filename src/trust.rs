@@ -140,21 +140,24 @@ pub fn inspect_signers_path(path: &Path) -> SignersState {
     }
 }
 
-/// Strip the Windows verbatim `\\?\` prefix so external tools such as Git's
-/// `ssh-keygen` can open the path.
+/// Strip the Windows verbatim `\\?\` or `//?/` prefix (including `\\?\UNC\`,
+/// case-insensitive) so external tools such as Git's `ssh-keygen` can open the path.
 pub fn plain_path(path: &Path) -> PathBuf {
     #[cfg(windows)]
     {
         if let Some(s) = path.to_str() {
-            if let Some(unc) = s.strip_prefix(r"\\?\UNC\") {
-                return PathBuf::from(format!(r"\\{unc}"));
-            }
-            if let Some(rest) = s.strip_prefix(r"\\?\") {
+            if let Some(rest) = s.strip_prefix(r"\\?\").or_else(|| s.strip_prefix("//?/")) {
+                if rest.len() >= 4
+                    && rest[..3].eq_ignore_ascii_case("unc")
+                    && matches!(rest.as_bytes()[3], b'\\' | b'/')
+                {
+                    return PathBuf::from(format!(r"\\{}", &rest[4..]));
+                }
                 let bytes = rest.as_bytes();
                 if bytes.len() >= 3
                     && bytes[0].is_ascii_alphabetic()
                     && bytes[1] == b':'
-                    && bytes[2] == b'\\'
+                    && matches!(bytes[2], b'\\' | b'/')
                 {
                     return PathBuf::from(rest);
                 }

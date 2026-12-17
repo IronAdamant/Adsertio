@@ -46,6 +46,15 @@ impl State {
     }
 }
 
+/// One recorded git provenance entry `(commit, tree)` from a single receipt
+/// or verification step. Keeping both paired per record prevents one step's
+/// tree from satisfying another step's commit.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Provenance {
+    pub commit: Option<String>,
+    pub tree: Option<String>,
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct Evidence {
     pub pointer: String,
@@ -53,12 +62,11 @@ pub struct Evidence {
     pub detail: String,
     /// Unix seconds on the evidence, when it names a time. The oldest one.
     pub at: Option<f64>,
-    /// Commits the evidence names. Empty when it names none.
-    pub commits: Vec<String>,
-    /// Beside each of `commits`, the git tree the pass ran against when the
-    /// tool recorded one (Chisel's `tree`). A pass whose tree is HEAD's tree
-    /// tested exactly the committed code.
-    pub trees: Vec<Option<String>>,
+    /// Paired `(commit, tree)` provenance entries recorded by the tool.
+    pub provenance: Vec<Provenance>,
+    /// True when a multi-step receipt included at least one step carrying
+    /// neither a commit nor a tree.
+    pub untracked_provenance: bool,
     /// The evidence named a timestamp or commit that is not a usable value.
     pub malformed: bool,
     /// Verified signer principal for a detached `sigillum:` signature.
@@ -115,8 +123,8 @@ pub fn read_evidence_with(
         state,
         detail,
         at: None,
-        commits: Vec::new(),
-        trees: Vec::new(),
+        provenance: Vec::new(),
+        untracked_provenance: false,
         malformed: false,
         principal: None,
         canonical_signers: false,
@@ -186,28 +194,42 @@ pub fn read_evidence_with(
     )
 }
 
-pub const DISPROOF_REASON: &str = "blocking p0/p1 finding cannot be marked disproven without a fresh passing receipt (trammel, chisel, or probatio tied to HEAD) or an independent detached OpenSSH signature verified against your signers file (principal != author)";
+pub const DISPROOF_REASON: &str = "blocking p0/p1 finding cannot be marked disproven without a fresh passing receipt (trammel or probatio tied to HEAD, with no failing evidence) or an independent detached OpenSSH signature verified against your signers file (principal != author)";
 
 /// True when `evidence` (already evaluated and freshness-checked against HEAD)
 /// carries independent disproof authority for a blocking (`p0`/`p1`) finding:
-/// 1. A fresh `State::Pass` receipt from `trammel:`, `chisel:`, or `probatio:`
-///    carrying a git commit or tree that matched HEAD during freshness checking, OR
-/// 2. A fresh `State::Pass` detached `sigillum:` signature verified against
-///    the account's signers file (no `@<signers>` override, no symlinks) whose
-///    verified signer `principal` differs from `claim.author`.
+/// - No evidence item may be `State::Fail`, AND at least one item is:
+///   1. A fresh `State::Pass` receipt from `trammel:` (`plan`/`step`) or
+///      `probatio:` carrying verified git provenance on every step/record that
+///      matched HEAD during freshness checking, OR
+///   2. A fresh `State::Pass` detached `sigillum:` signature verified against
+///      the account's signers file (no `@<signers>` override, no symlinks)
+///      whose verified signer `principal` differs from `claim.author`.
 ///
+/// Chisel pointers are not accepted here because Chisel's `record_result`
+/// writes caller-asserted passes in the same format as `chisel run`.
 /// Self-authored `attestation:` JSON files, `relatum:` notes, and file hashes
 /// never unlock `disproven`.
 pub fn has_disproof_authority(claim: &Claim, evidence: &[Evidence]) -> bool {
+    if evidence.iter().any(|ev| ev.state == State::Fail) {
+        return false;
+    }
     evidence.iter().any(|ev| {
         if ev.state != State::Pass {
             return false;
         }
         let (tool, path, sel) = crate::selector::split(&ev.pointer);
         match tool {
-            "trammel" | "chisel" | "probatio" => {
-                !ev.commits.is_empty() || ev.trees.iter().any(Option::is_some)
+            "trammel" => {
+                !ev.provenance.is_empty()
+                    && !ev.untracked_provenance
+                    && matches!(
+                        crate::selector::trammel(sel.unwrap_or("")),
+                        Ok(crate::selector::Trammel::Step { .. }
+                            | crate::selector::Trammel::Plan(_))
+                    )
             }
+            "probatio" => !ev.provenance.is_empty() && !ev.untracked_provenance,
             "sigillum" => {
                 ev.canonical_signers
                     && matches!(

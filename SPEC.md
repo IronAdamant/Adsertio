@@ -17,8 +17,10 @@ does not understand is `unreadable` or `no_adapter`, never `pass`.
 ```
 
 - The store is the nearest `.adsertio/` walking up from the working directory,
-  or the folder named by `$ADSERTIO_DIR`. `adsertio init` creates it. No tool
-  creates a store by accident.
+  or the folder named by `$ADSERTIO_DIR`. The first write (`adsertio claim`,
+  `adsertio_claim`, or a successful `ingest-report`) creates it; `adsertio
+  init` does the same by hand. Read commands (`view`, `ls`, `ready`) never
+  create a store.
 - The **project** is the folder that holds `.adsertio/`. Evidence paths are
   resolved inside it.
 - `<id>` is a slug: `[a-z0-9][a-z0-9-]*`, at most 64 bytes, one segment.
@@ -51,14 +53,21 @@ Why this claim matters, in a few lines.
 | `created` | yes | UTC, `YYYY-MM-DDTHH:MM:SSZ` |
 | `evidence` | no | Pointers (below) |
 | `tags` | no | Slugs |
+| `severity` | no | `p0`, `p1`, or `p2` |
+| `finding_state` | no | `open`, `resolved`, `partial`, `regressed`, or `disproven` |
+| `stamp` | no | `sha256-c1:...` covering the claim minus the `stamp:` line |
 
-There is no `verdict` field. A key that is not listed, including `verdict`, is
-an error: the verdict is computed, never stored. Duplicate keys, bad pointers, a
-missing field, or an unclosed frontmatter are errors naming the file.
+There is no `verdict` field: `verdict` in frontmatter is always an error
+because verdicts are computed fresh from disk. Well-formed unknown keys from
+newer writers are preserved verbatim in file order with a warning. Missing or
+mismatched `stamp:` marks the claim `drifted: true`, and `attach` refuses to
+overwrite a drifted claim. Duplicate keys, bad pointers, a missing required
+field, or unclosed frontmatter are errors naming the file.
 
 **Evidence pointer:** `<tool>:<path>[#selector]`.
 
-- `tool` is `trammel`, `chisel`, `probatio`, or `relatum`.
+- `tool` is `trammel`, `chisel`, `probatio`, `relatum`, `sigillum`, or
+  `attestation`.
 - `path` is relative to the project, up to 300 characters in all, with no
   whitespace, commas, or brackets.
 - `selector` chooses a row inside that file. The grammar is below.
@@ -229,10 +238,15 @@ then indexed, so a read holds about the file's size plus that index.
   stale detail's fix adds that Chisel 0.25.0 or later records the tree.
   HEAD and its tree come from one `git rev-parse HEAD HEAD^{tree}` per
   project per view; `git diff-tree` runs at most once per recorded tree per
-  view, and only when that tree is not HEAD's. Trammel records no tree, so
-  a Trammel pass keeps the commit rule.
-- No timestamp and no commit can still pass. The detail says `no timestamp`.
-  Probatio records no time or commit, so a Probatio pass is never stale.
+  view, and only when that tree is not HEAD's. Trammel steps (`tree` /
+  `git_tree`) and Probatio `run.json` (`git_commit`, `git_tree`, `timestamp`)
+  follow the same paired `(commit, tree)` rule: whenever a record carries a
+  tree, that tree must match HEAD's tree (modulo tool state) even if `commit`
+  also matches HEAD.
+- No timestamp and no commit/tree can still pass for non-blocking claims; the
+  detail says `no timestamp`. Older Probatio runs without `run.json`
+  provenance stay compatible for non-blocking claims, but do not unlock
+  `disproven` on blocking `p0`/`p1` findings.
 - A Relatum note is a rule: a state, not an event, like a Trammel
   `constraint-<id>`. A rule written before the claim is normal, so a Relatum
   pass carries no time and no commit and is never `stale`, whatever HEAD is

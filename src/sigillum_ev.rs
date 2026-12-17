@@ -1,4 +1,4 @@
-//! The Sigillum evidence adapter.
+﻿//! The Sigillum evidence adapter.
 //!
 //! Evaluates three pointer shapes inside the project:
 //! - `sigillum:file:<manifest>@<stamp>[#strict]`: checks the manifest's own
@@ -18,15 +18,12 @@ use crate::fsx;
 use crate::read::MAX_EVIDENCE_BYTES;
 use crate::selector::{self, Sigillum as Sel};
 use crate::sigillum_core::{canonicalise, hash, sha256, verify, CanonError, Scheme, Stamp};
-use crate::trust::{self, SignersState};
 use crate::verdict::{Evidence, State};
 use std::collections::BTreeSet;
 use std::fs;
-use std::io::{self, Read, Write};
+use std::io::{self, Read};
 use std::path::{Path, PathBuf};
-use std::process::Stdio;
 
-const DEFAULT_NAMESPACE: &str = "sigillum";
 const MAX_MANIFEST_LINES: usize = 100_000;
 
 pub fn evaluate(project: &Path, pointer: &str) -> Evidence {
@@ -61,7 +58,7 @@ pub fn evaluate_with(
             target,
             sig,
             signers,
-        } => verify_detached(
+        } => crate::sigillum_sig::verify_detached(
             project,
             pointer,
             &target,
@@ -73,7 +70,7 @@ pub fn evaluate_with(
     }
 }
 
-fn evidence(
+pub(crate) fn evidence(
     pointer: &str,
     state: State,
     detail: impl Into<String>,
@@ -84,8 +81,8 @@ fn evidence(
         state,
         detail: detail.into(),
         at: None,
-        commits: Vec::new(),
-        trees: Vec::new(),
+        provenance: Vec::new(),
+        untracked_provenance: false,
         malformed: false,
         principal,
         canonical_signers: false,
@@ -93,7 +90,7 @@ fn evidence(
 }
 
 /// Resolve a project-relative regular file, refusing any symlink along the path.
-fn resolve_no_symlinks(project: &Path, rel: &str) -> Result<PathBuf, (State, String)> {
+pub(crate) fn resolve_no_symlinks(project: &Path, rel: &str) -> Result<PathBuf, (State, String)> {
     if rel.is_empty() || rel.contains('\0') {
         return Err((State::Unreadable, "path is empty or contains NUL".into()));
     }
@@ -106,7 +103,7 @@ fn resolve_no_symlinks(project: &Path, rel: &str) -> Result<PathBuf, (State, Str
         if seg.is_empty() || seg == "." {
             continue;
         }
-        if seg == ".." {
+        if seg == ".." || seg.contains(':') {
             return Err((State::Unreadable, format!("{rel} leaves the project")));
         }
         cur.push(seg);
@@ -162,7 +159,7 @@ fn resolve_no_symlinks(project: &Path, rel: &str) -> Result<PathBuf, (State, Str
     Ok(canon)
 }
 
-fn read_capped(path: &Path, label: &str) -> Result<Vec<u8>, (State, String)> {
+pub(crate) fn read_capped(path: &Path, label: &str) -> Result<Vec<u8>, (State, String)> {
     let meta =
         fs::metadata(path).map_err(|e| (State::Unreadable, format!("cannot stat {label}: {e}")))?;
     if meta.len() > MAX_EVIDENCE_BYTES {
@@ -483,314 +480,4 @@ fn walk_strict(
         }
     }
     Ok(())
-}
-
-/// Verify a detached OpenSSH signature over `sha256-c1` canonical bytes using
-/// the account's shared signers file (`<os-home>/.config/sigillum/allowed_signers`)
-/// and the system's `ssh-keygen` binary by absolute path.
-///
-/// Per-project signers paths (`@<signers>` or `.agent/allowed_signers`) are
-/// never read. Any explicit `@<signers>` suffix is refused.
-fn verify_detached(
-    project: &Path,
-    pointer: &str,
-    target_rel: &str,
-    sig_rel: &str,
-    explicit_signers: Option<&str>,
-    signers_override: Option<&Path>,
-    verifier_override: Option<&Path>,
-) -> Evidence {
-    let target_path = match resolve_no_symlinks(project, target_rel) {
-        Ok(p) => p,
-        Err((state, msg)) => return evidence(pointer, state, msg, None),
-    };
-    let sig_path = match resolve_no_symlinks(project, sig_rel) {
-        Ok(p) => p,
-        Err((state, msg)) => return evidence(pointer, state, msg, None),
-    };
-    if let Some(custom) = explicit_signers {
-        let where_text = match signers_override {
-            Some(p) => trust::plain_path(p).display().to_string(),
-            None => trust::signers_file()
-                .map(|p| trust::plain_path(&p).display().to_string())
-                .unwrap_or_else(|| "~/.config/sigillum/allowed_signers".to_string()),
-        };
-        return evidence(
-            pointer,
-            State::Unreadable,
-            format!(
-                "per-project signers path \"@{}\" is not used; omit @<signers> to verify against your signers file ({where_text})",
-                fsx::clip(custom, 80)
-            ),
-            None,
-        );
-    }
-
-    let signers_path = match signers_override {
-        Some(p) => match trust::inspect_signers_path(p) {
-            SignersState::Present => trust::plain_path(p),
-            SignersState::Missing => {
-                return evidence(
-                    pointer,
-                    State::Missing,
-                    format!("signers file {} does not exist", p.display()),
-                    None,
-                );
-            }
-            SignersState::Unusable(why) => {
-                return evidence(pointer, State::Unreadable, why, None);
-            }
-        },
-        None => match trust::inspect_user_signers() {
-            (Some(p), SignersState::Present) => p,
-            (Some(p), SignersState::Missing) => {
-                return evidence(
-                    pointer,
-                    State::Missing,
-                    format!("signers file {} does not exist", p.display()),
-                    None,
-                );
-            }
-            (_, SignersState::Unusable(why)) => {
-                return evidence(pointer, State::Unreadable, why, None);
-            }
-            (None, _) => {
-                return evidence(
-                    pointer,
-                    State::Unreadable,
-                    "account has no home directory on record for the signers file",
-                    None,
-                );
-            }
-        },
-    };
-
-    let verifier = match verifier_override {
-        Some(v) => trust::plain_path(v),
-        None => match trust::system_ssh_keygen() {
-            Some(v) => v,
-            None => {
-                return evidence(
-                    pointer,
-                    State::Unreadable,
-                    "system ssh-keygen not found; cannot verify detached signature",
-                    None,
-                );
-            }
-        },
-    };
-
-    let mut ev = verify_via_ssh_keygen(
-        pointer,
-        target_rel,
-        &target_path,
-        &trust::plain_path(&sig_path),
-        &signers_path,
-        &verifier,
-    );
-    if ev.state == State::Pass {
-        ev.canonical_signers = true;
-    }
-    ev
-}
-
-fn looks_like_io_or_runtime_error(stderr: &str, stdout: &str) -> bool {
-    if stderr.trim().is_empty() && stdout.trim().is_empty() {
-        return true;
-    }
-    let lower = stderr.to_ascii_lowercase();
-    [
-        "unable to open",
-        "couldn't open",
-        "cannot open",
-        "no such file",
-        "permission denied",
-        "is a directory",
-        "fatal error",
-        "ntcreatedirectoryobject",
-    ]
-    .iter()
-    .any(|needle| lower.contains(needle))
-}
-
-fn verify_via_ssh_keygen(
-    pointer: &str,
-    target_rel: &str,
-    target_path: &Path,
-    sig_path: &Path,
-    signers_path: &Path,
-    verifier: &Path,
-) -> Evidence {
-    let raw = match read_capped(target_path, target_rel) {
-        Ok(b) => b,
-        Err((state, msg)) => return evidence(pointer, state, msg, None),
-    };
-    let canon = match canonicalise(&raw, Scheme::C1) {
-        Ok(c) => c,
-        Err(e) => {
-            return evidence(
-                pointer,
-                State::Unreadable,
-                format!("{target_rel}: {e}"),
-                None,
-            )
-        }
-    };
-    let find = match trust::verifier_command(verifier)
-        .args(["-Y", "find-principals", "-f"])
-        .arg(signers_path)
-        .arg("-s")
-        .arg(sig_path)
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .output()
-    {
-        Ok(o) => o,
-        Err(e) if e.kind() == io::ErrorKind::NotFound => {
-            return evidence(
-                pointer,
-                State::Unreadable,
-                format!(
-                    "ssh-keygen not found at {}; cannot verify detached signature",
-                    verifier.display()
-                ),
-                None,
-            );
-        }
-        Err(e) => {
-            return evidence(
-                pointer,
-                State::Unreadable,
-                format!("failed to run ssh-keygen: {e}"),
-                None,
-            );
-        }
-    };
-    if !find.status.success() {
-        let stderr = String::from_utf8_lossy(&find.stderr);
-        let stdout = String::from_utf8_lossy(&find.stdout);
-        if looks_like_io_or_runtime_error(&stderr, &stdout) {
-            let reason = first_line(&stderr)
-                .or_else(|| first_line(&stdout))
-                .unwrap_or_else(|| format!("ssh-keygen exited with {:?}", find.status.code()));
-            return evidence(
-                pointer,
-                State::Unreadable,
-                format!("could not check signature on {target_rel}: {reason}"),
-                None,
-            );
-        }
-        return evidence(
-            pointer,
-            State::Fail,
-            format!("signer not trusted by {}", signers_path.display()),
-            None,
-        );
-    }
-    let candidates: Vec<String> = String::from_utf8_lossy(&find.stdout)
-        .lines()
-        .map(str::trim)
-        .filter(|l| !l.is_empty())
-        .map(str::to_string)
-        .collect();
-    if candidates.is_empty() {
-        return evidence(
-            pointer,
-            State::Fail,
-            format!("signer not trusted by {}", signers_path.display()),
-            None,
-        );
-    }
-    let mut last_err = String::from("signature verification failed");
-    for candidate in &candidates {
-        let mut child = match trust::verifier_command(verifier)
-            .args(["-Y", "verify", "-f"])
-            .arg(signers_path)
-            .arg("-I")
-            .arg(candidate)
-            .arg("-n")
-            .arg(DEFAULT_NAMESPACE)
-            .arg("-s")
-            .arg(sig_path)
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .spawn()
-        {
-            Ok(c) => c,
-            Err(e) => {
-                return evidence(
-                    pointer,
-                    State::Unreadable,
-                    format!("failed to run ssh-keygen: {e}"),
-                    None,
-                );
-            }
-        };
-        let write_err = {
-            let mut stdin = child.stdin.take().expect("piped stdin");
-            match stdin.write_all(&canon) {
-                Ok(()) => None,
-                Err(e) if e.kind() == io::ErrorKind::BrokenPipe => None,
-                Err(e) => Some(e),
-            }
-        };
-        let out = match child.wait_with_output() {
-            Ok(o) => o,
-            Err(e) => {
-                return evidence(
-                    pointer,
-                    State::Unreadable,
-                    format!("failed to wait for ssh-keygen: {e}"),
-                    None,
-                );
-            }
-        };
-        if let Some(e) = write_err {
-            return evidence(
-                pointer,
-                State::Unreadable,
-                format!("failed to write payload to ssh-keygen: {e}"),
-                None,
-            );
-        }
-        if out.status.success() {
-            return evidence(
-                pointer,
-                State::Pass,
-                format!("valid signature on {target_rel} by principal {candidate}"),
-                Some(candidate.clone()),
-            );
-        }
-        let stderr = String::from_utf8_lossy(&out.stderr);
-        let stdout = String::from_utf8_lossy(&out.stdout);
-        if looks_like_io_or_runtime_error(&stderr, &stdout) {
-            let reason = first_line(&stderr)
-                .or_else(|| first_line(&stdout))
-                .unwrap_or_else(|| format!("ssh-keygen exited with {:?}", out.status.code()));
-            return evidence(
-                pointer,
-                State::Unreadable,
-                format!("could not check signature on {target_rel}: {reason}"),
-                None,
-            );
-        }
-        if let Some(line) = first_line(&stderr) {
-            last_err = line;
-        }
-    }
-    evidence(
-        pointer,
-        State::Fail,
-        format!("invalid signature on {target_rel}: {last_err}"),
-        None,
-    )
-}
-
-fn first_line(text: &str) -> Option<String> {
-    text.lines()
-        .map(str::trim)
-        .find(|l| !l.is_empty())
-        .map(|l| fsx::clip(l, 200))
 }

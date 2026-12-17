@@ -105,12 +105,25 @@ impl IngestResult {
     }
 }
 
-/// Parse all `verified:` lines from report text.
+/// Parse all `verified:` lines from report text, skipping fenced code blocks
+/// (` ``` ` or `~~~`, CommonMark section 4.5).
 pub fn parse_report(text: &str) -> Vec<ParsedLine> {
     let text = text.strip_prefix('\u{feff}').unwrap_or(text);
     let mut out = Vec::new();
+    let mut fence: Option<(u8, usize)> = None;
     for raw in text.lines() {
-        let trimmed = raw.trim();
+        let line = raw.strip_suffix('\r').unwrap_or(raw);
+        if let Some((fch, flen)) = fence {
+            if is_closing_fence(line, fch, flen) {
+                fence = None;
+            }
+            continue;
+        }
+        if let Some(opened) = opening_fence(line) {
+            fence = Some(opened);
+            continue;
+        }
+        let trimmed = line.trim();
         let after_marker = strip_list_marker(trimmed);
         if !starts_with_ci(after_marker, "verified:") {
             continue;
@@ -130,6 +143,40 @@ pub fn parse_report(text: &str) -> Vec<ParsedLine> {
         });
     }
     out
+}
+
+fn leading_spaces_up_to_3(line: &str) -> Option<&str> {
+    let spaces = line.bytes().take_while(|&b| b == b' ').count();
+    if spaces <= 3 {
+        Some(&line[spaces..])
+    } else {
+        None
+    }
+}
+
+fn opening_fence(line: &str) -> Option<(u8, usize)> {
+    let rest = leading_spaces_up_to_3(line)?;
+    let first = *rest.as_bytes().first()?;
+    if first != b'`' && first != b'~' {
+        return None;
+    }
+    let count = rest.bytes().take_while(|&b| b == first).count();
+    if count < 3 {
+        return None;
+    }
+    let info = &rest[count..];
+    if first == b'`' && info.as_bytes().contains(&b'`') {
+        return None;
+    }
+    Some((first, count))
+}
+
+fn is_closing_fence(line: &str, ch: u8, min_len: usize) -> bool {
+    let Some(rest) = leading_spaces_up_to_3(line) else {
+        return false;
+    };
+    let count = rest.bytes().take_while(|&b| b == ch).count();
+    count >= min_len && rest[count..].bytes().all(|b| b == b' ' || b == b'\t')
 }
 
 fn strip_list_marker(line: &str) -> &str {
@@ -266,7 +313,23 @@ fn deterministic_id(author: &str, summary: &str, raw_evidence: Option<&str>) -> 
     format!("{base}-{suffix}")
 }
 
-fn read_report_file(project: &Path, file: &str) -> Result<(PathBuf, String), String> {
+fn read_report_contained(project: &Path, rel: &str) -> Result<(PathBuf, String), String> {
+    let trimmed = rel.trim();
+    let canon = crate::sigillum_ev::resolve_no_symlinks(project, trimmed)
+        .map_err(|(_, msg)| format!("report path refused: {msg}"))?;
+    let meta = fs::metadata(&canon)
+        .map_err(|e| format!("cannot stat report {}: {e}", fsx::clip(trimmed, 80)))?;
+    if meta.len() > MAX_REPORT_BYTES {
+        return Err(format!(
+            "report {} is larger than {MAX_REPORT_BYTES} bytes",
+            fsx::clip(trimmed, 80)
+        ));
+    }
+    let text = fsx::read_strict(&canon)?;
+    Ok((canon, text))
+}
+
+fn read_report_cli(project: &Path, file: &str) -> Result<(PathBuf, String), String> {
     let trimmed = file.trim();
     if trimmed.is_empty() {
         return Err("file path is empty".into());
@@ -297,14 +360,35 @@ fn read_report_file(project: &Path, file: &str) -> Result<(PathBuf, String), Str
     Ok((path, text))
 }
 
-/// Ingest a report file into the project's Adsertio store (creating it on
-/// first use). Evaluates each created claim immediately against evidence on
-/// disk and returns counts plus per-claim verdicts.
+/// CLI `adsertio ingest-report`: reads a report path (may be outside the
+/// project, e.g. a harness hand-back file), validates and parses it before
+/// creating the store, then writes claims idempotently.
 pub fn ingest_file(file: &str, author: Option<&str>) -> Result<IngestResult, String> {
+    ingest_file_inner(file, author, true)
+}
+
+/// MCP `adsertio_ingest_report`: strictly contained inside the project root
+/// (refuses `..`, absolute paths, drive letters, `:` segments, and symlinks).
+pub fn ingest_file_mcp(file: &str, author: Option<&str>) -> Result<IngestResult, String> {
+    ingest_file_inner(file, author, false)
+}
+
+fn ingest_file_inner(
+    file: &str,
+    author: Option<&str>,
+    allow_external: bool,
+) -> Result<IngestResult, String> {
     let author = normalise_author(author.unwrap_or("agent"))?;
+    let probe_project = Store::open_if_any()?
+        .map(|s| s.project)
+        .unwrap_or_else(|| std::env::current_dir().unwrap_or_else(|_| PathBuf::from(".")));
+    let (path, text) = if allow_external {
+        read_report_cli(&probe_project, file)?
+    } else {
+        read_report_contained(&probe_project, file)?
+    };
     let (store, made) = Store::open_or_init()?;
     crate::store::claims_ready(&store, true)?;
-    let (path, text) = read_report_file(&store.project, file)?;
     let source_name = path
         .file_name()
         .and_then(|n| n.to_str())

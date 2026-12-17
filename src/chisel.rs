@@ -63,8 +63,7 @@ pub fn evaluate(project: &Path, pointer: &str) -> Evidence {
             let mut found = evidence(pointer, state, detail);
             if found.state == State::Pass {
                 found.at = stamp.at;
-                found.commits = stamp.commits;
-                found.trees = stamp.trees;
+                found.provenance = stamp.provenance;
                 found.malformed = stamp.malformed;
                 if stamp.no_commit {
                     found.detail.push_str(
@@ -84,8 +83,8 @@ fn evidence(pointer: &str, state: State, detail: impl Into<String>) -> Evidence 
         state,
         detail: detail.into(),
         at: None,
-        commits: Vec::new(),
-        trees: Vec::new(),
+        provenance: Vec::new(),
+        untracked_provenance: false,
         malformed: false,
         principal: None,
         canonical_signers: false,
@@ -429,8 +428,7 @@ fn merge_stamp(into: &mut crate::chisel_idx::Stamp, step: &crate::chisel_idx::St
         (Some(left), None) => Some(left),
         (None, right) => right,
     };
-    into.commits.extend(step.commits.iter().cloned());
-    into.trees.extend(step.trees.iter().cloned());
+    into.provenance.extend(step.provenance.iter().cloned());
     into.malformed |= step.malformed;
     into.no_commit |= step.no_commit;
 }

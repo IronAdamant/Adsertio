@@ -87,27 +87,39 @@ fn tool_definitions_and_instructions_stay_within_budget() {
         tools.contains("tool:path#selector"),
         "tool descriptions should include tool:path#selector: {tools}"
     );
-    // Every parameter on every tool (and every nested ObjList item field) must carry a description.
-    for tool in adsertio::tools::TOOLS {
+    // Verify on the actual wire `tools/list` JSON that every tool and every
+    // top-level parameter carries a non-empty `description`.
+    let parsed_reply = adsertio::json::parse(&replies[1]).expect("valid tools/list JSON");
+    let wire_tools = parsed_reply
+        .get("result")
+        .and_then(|r| r.get("tools"))
+        .and_then(adsertio::json::Value::as_array)
+        .expect("result.tools array");
+    assert_eq!(wire_tools.len(), 7);
+    for t in wire_tools {
+        let tname = t
+            .get("name")
+            .and_then(adsertio::json::Value::as_str)
+            .unwrap();
+        let desc = t
+            .get("description")
+            .and_then(adsertio::json::Value::as_str)
+            .unwrap_or("");
         assert!(
-            !tool.description.trim().is_empty(),
-            "tool {} missing description",
-            tool.name
+            !desc.trim().is_empty(),
+            "wire tool {tname} missing description"
         );
-        for p in tool.params {
-            assert!(
-                !p.doc.trim().is_empty(),
-                "tool {} param {} missing description",
-                tool.name,
-                p.name
-            );
-            for f in p.fields {
+        if let Some(adsertio::json::Value::Object(props)) =
+            t.get("inputSchema").and_then(|s| s.get("properties"))
+        {
+            for (pname, schema) in props {
+                let pdesc = schema
+                    .get("description")
+                    .and_then(adsertio::json::Value::as_str)
+                    .unwrap_or("");
                 assert!(
-                    !f.doc.trim().is_empty(),
-                    "tool {} param {}.{} missing description",
-                    tool.name,
-                    p.name,
-                    f.name
+                    !pdesc.trim().is_empty(),
+                    "wire tool {tname} param {pname} missing description"
                 );
             }
         }

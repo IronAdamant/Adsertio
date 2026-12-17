@@ -25,7 +25,7 @@ use crate::fsx;
 use crate::json::Value;
 use crate::read::{self, ReadError};
 use crate::selector::{self, Probatio as Sel};
-use crate::verdict::{Evidence, State};
+use crate::verdict::{Evidence, Provenance, State};
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -80,8 +80,8 @@ fn evidence(pointer: &str, state: State, detail: impl Into<String>) -> Evidence 
         state,
         detail: detail.into(),
         at: None,
-        commits: Vec::new(),
-        trees: Vec::new(),
+        provenance: Vec::new(),
+        untracked_provenance: false,
         malformed: false,
         principal: None,
         canonical_signers: false,
@@ -90,7 +90,7 @@ fn evidence(pointer: &str, state: State, detail: impl Into<String>) -> Evidence 
 
 /// Extract optional run provenance (`git_commit`, `git_tree`,
 /// `timestamp`) from `<rel>/run.json`. Older `run.json` files omitting these
-/// keys leave `commits`/`trees`/`at` empty for backwards compatibility.
+/// keys leave `provenance`/`at` empty for backwards compatibility.
 fn attach_run_provenance(run: &Value, ev: &mut Evidence) {
     let (at, at_bad) = crate::fresh::read_time(run.get("timestamp"));
     let (commit_raw, mut commit_bad) = crate::fresh::read_commit(run.get("git_commit"));
@@ -107,15 +107,8 @@ fn attach_run_provenance(run: &Value, ev: &mut Evidence) {
     if at_bad || commit_bad || tree_bad {
         ev.malformed = true;
     }
-    match (commit, tree) {
-        (Some(c), t) => {
-            ev.commits.push(c);
-            ev.trees.push(t);
-        }
-        (None, Some(t)) => {
-            ev.trees.push(Some(t));
-        }
-        (None, None) => {}
+    if commit.is_some() || tree.is_some() {
+        ev.provenance.push(Provenance { commit, tree });
     }
 }
 

@@ -8,12 +8,11 @@ use crate::json::{JsonError, Kind, Number, Parser, Value};
 use crate::read::{self, ReadError};
 use std::collections::HashMap;
 
+use crate::verdict::Provenance;
+
 pub struct Stamp {
     pub at: Option<f64>,
-    pub commits: Vec<String>,
-    /// Beside each commit, the git tree id of the working tree the pass ran
-    /// against, when Chisel recorded one (`tree`, Chisel 0.25.0 and later).
-    pub trees: Vec<Option<String>>,
+    pub provenance: Vec<Provenance>,
     pub malformed: bool,
     /// `test_passes` has an empty `commit`: Chisel could not read HEAD when
     /// it noted the pass. No commit was recorded, so none is checked.
@@ -24,8 +23,7 @@ impl Stamp {
     pub fn empty() -> Stamp {
         Stamp {
             at: None,
-            commits: Vec::new(),
-            trees: Vec::new(),
+            provenance: Vec::new(),
             malformed: false,
             no_commit: false,
         }
@@ -237,8 +235,7 @@ impl Index {
     fn stamp(&self, id: &str, rec: &TestRec) -> Stamp {
         let bare = |at: Option<f64>, malformed: bool| Stamp {
             at,
-            commits: Vec::new(),
-            trees: Vec::new(),
+            provenance: Vec::new(),
             malformed,
             no_commit: false,
         };
@@ -249,23 +246,39 @@ impl Index {
             return bare(rec.at, true);
         }
         if rec.commit_seen {
+            let provenance = if rec.commit.is_some() || rec.tree.is_some() {
+                vec![Provenance {
+                    commit: rec.commit.clone(),
+                    tree: rec.tree.clone(),
+                }]
+            } else {
+                Vec::new()
+            };
             return Stamp {
                 at: rec.at,
-                commits: rec.commit.iter().cloned().collect(),
-                trees: rec.commit.iter().map(|_| rec.tree.clone()).collect(),
+                provenance,
                 malformed: false,
                 no_commit: false,
             };
         }
         match self.passes.get(&normalize_test_id(id)) {
             Some(pass) if pass.bad => bare(rec.at, true),
-            Some(pass) => Stamp {
-                at: rec.at,
-                commits: pass.commit.iter().cloned().collect(),
-                trees: pass.commit.iter().map(|_| pass.tree.clone()).collect(),
-                malformed: false,
-                no_commit: pass.empty,
-            },
+            Some(pass) => {
+                let provenance = if pass.commit.is_some() || pass.tree.is_some() {
+                    vec![Provenance {
+                        commit: pass.commit.clone(),
+                        tree: pass.tree.clone(),
+                    }]
+                } else {
+                    Vec::new()
+                };
+                Stamp {
+                    at: rec.at,
+                    provenance,
+                    malformed: false,
+                    no_commit: pass.empty,
+                }
+            }
             None => bare(rec.at, false),
         }
     }

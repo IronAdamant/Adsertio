@@ -229,8 +229,13 @@ fn attach_stops_at_fifty_pointers_and_duplicates_are_kept_once() {
     let pointers: Vec<String> = (0..50)
         .map(|n| format!("trammel:.trammel/p{n}#plan-1"))
         .collect();
-    let body = format!(
+    let plain = format!(
         "---\nsummary: Full\nauthor: agent\ncreated: 2020-01-01T00:00:00Z\nevidence: [{}]\n---\n",
+        pointers.join(", ")
+    );
+    let stamp = adsertio::claim::c1_stamp(&plain);
+    let body = format!(
+        "---\nsummary: Full\nauthor: agent\ncreated: 2020-01-01T00:00:00Z\nevidence: [{}]\nstamp: {stamp}\n---\n",
         pointers.join(", ")
     );
     std::fs::write(dir.join(".adsertio/claims/full.md"), &body).unwrap();

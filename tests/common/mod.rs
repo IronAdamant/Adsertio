@@ -60,8 +60,13 @@ pub fn call(name: &str, args: &str, id: u32) -> String {
 /// refuse (a pointer whose selector has the wrong shape) can still hold it.
 pub fn write_claim(dir: &Path, id: &str, evidence: &[&str]) {
     let path = dir.join(".adsertio/claims").join(format!("{id}.md"));
-    let text = format!(
+    let plain = format!(
         "---\nsummary: {id}\nauthor: main\ncreated: 2026-01-01T00:00:00Z\nevidence: [{}]\n---\n",
+        evidence.join(", ")
+    );
+    let stamp = adsertio::claim::c1_stamp(&plain);
+    let text = format!(
+        "---\nsummary: {id}\nauthor: main\ncreated: 2026-01-01T00:00:00Z\nevidence: [{}]\nstamp: {stamp}\n---\n",
         evidence.join(", ")
     );
     std::fs::write(path, text).unwrap();

@@ -37,8 +37,7 @@ pub fn apply_with_mode(project: &Path, created: &str, evidence: &mut Evidence, s
         check_staged(project, evidence);
         return;
     }
-    let has_trees = evidence.trees.iter().any(Option::is_some);
-    if evidence.at.is_none() && evidence.commits.is_empty() && !has_trees {
+    if evidence.at.is_none() && evidence.provenance.is_empty() {
         note_no_time(evidence);
         return;
     }
@@ -57,38 +56,21 @@ pub fn apply_with_mode(project: &Path, created: &str, evidence: &mut Evidence, s
             }
         }
     }
-    if evidence.commits.is_empty() {
-        if has_trees {
-            if !older {
-                check_trees_against_head(project, evidence);
-                return;
-            }
-            let before = evidence.clone();
-            check_trees_against_head(project, evidence);
-            if evidence.state == State::Pass {
-                evidence.detail.push_str(
-                    "; ran before the claim, on the code HEAD has now, so it still holds",
-                );
-            } else {
-                *evidence = before;
-                stale_by_time(evidence);
-            }
-            return;
-        }
+    if evidence.provenance.is_empty() {
         if older {
             stale_by_time(evidence);
         }
         return;
     }
     if !older {
-        check_commits(project, evidence);
+        check_provenance(project, evidence);
         return;
     }
     // Run before the claim (a hand-back: test first, claim after). A pass
     // tied to HEAD's commit, or to a tested tree that is HEAD's, tested the
     // code the project has now, so when it ran does not matter.
     let before = evidence.clone();
-    check_commits(project, evidence);
+    check_provenance(project, evidence);
     if evidence.state == State::Pass {
         evidence
             .detail
@@ -112,15 +94,9 @@ fn check_staged(project: &Path, evidence: &mut Evidence) {
             return;
         }
     };
-    let recorded: Vec<&str> = evidence
-        .trees
-        .iter()
-        .flatten()
-        .map(String::as_str)
-        .collect();
-    if recorded.is_empty()
-        || evidence.trees.iter().any(Option::is_none)
-        || (!evidence.commits.is_empty() && recorded.len() < evidence.commits.len())
+    if evidence.provenance.is_empty()
+        || evidence.untracked_provenance
+        || evidence.provenance.iter().any(|p| p.tree.is_none())
     {
         evidence.state = State::Stale;
         evidence.detail = format!(
@@ -130,7 +106,8 @@ fn check_staged(project: &Path, evidence: &mut Evidence) {
         return;
     }
     let mut by_tree: Option<bool> = None;
-    for tree in recorded {
+    for entry in &evidence.provenance {
+        let tree = entry.tree.as_deref().expect("checked above");
         if same_tree(&staged_tree, tree) {
             by_tree = by_tree.or(Some(true));
             continue;
@@ -169,64 +146,6 @@ fn check_staged(project: &Path, evidence: &mut Evidence) {
     }
 }
 
-/// Tree-only freshness check when evidence recorded `git_tree` without `git_commit`.
-fn check_trees_against_head(project: &Path, evidence: &mut Evidence) {
-    let (_, head_tree) = match head_commit(project) {
-        Ok(pair) => pair,
-        Err(error) => {
-            evidence.state = State::Stale;
-            evidence.detail = format!(
-                "stale: could not check the evidence tree ({error}); {}",
-                evidence.detail
-            );
-            return;
-        }
-    };
-    let mut by_tree: Option<bool> = None;
-    for tree in evidence.trees.iter().flatten() {
-        if same_tree(&head_tree, tree) {
-            by_tree = by_tree.or(Some(true));
-            continue;
-        }
-        match tool_state_only(project, tree, &head_tree) {
-            Ok(true) => {
-                by_tree = Some(false);
-                continue;
-            }
-            Ok(false) => {
-                evidence.state = State::Stale;
-                evidence.detail = format!(
-                    "stale: tested tree {tree} is not HEAD's tree {head_tree}; {}{}",
-                    evidence.detail,
-                    rerun_hint(&evidence.pointer, true)
-                );
-                return;
-            }
-            Err(error) => {
-                evidence.state = State::Stale;
-                evidence.detail = format!(
-                    "stale: tested tree {tree} could not be compared with HEAD's ({error}); {}{}",
-                    evidence.detail,
-                    rerun_hint(&evidence.pointer, true)
-                );
-                return;
-            }
-        }
-    }
-    match by_tree {
-        Some(true) => evidence.detail.push_str(&format!(
-            "; tested on a tree equal to HEAD's tree {head_tree}, so it tested the committed code"
-        )),
-        Some(false) => evidence.detail.push_str(&format!(
-            "; tested on a tree that differs from HEAD's tree {head_tree} only under .adsertio, .chisel, .trammel, .probatio, .libellus or .swarmnotes, so it tested the committed code"
-        )),
-        None => {}
-    }
-    if evidence.at.is_none() {
-        note_no_time(evidence);
-    }
-}
-
 fn stale_by_time(evidence: &mut Evidence) {
     evidence.state = State::Stale;
     evidence.detail = format!(
@@ -235,55 +154,13 @@ fn stale_by_time(evidence: &mut Evidence) {
     );
 }
 
-/// The commit and tree checks of a pass that carries a commit.
-fn check_commits(project: &Path, evidence: &mut Evidence) {
-    match head_commit(project) {
-        Ok((head, head_tree)) => {
-            // Some(true): a tested tree is HEAD's tree; Some(false): it differs
-            // from it only in tool state.
-            let mut by_tree: Option<bool> = None;
-            for (index, commit) in evidence.commits.iter().enumerate() {
-                if same_commit(&head, commit) {
-                    continue;
-                }
-                let tree = evidence.trees.get(index).cloned().flatten();
-                let why = match &tree {
-                    None => format!("stale: evidence commit {commit} is not HEAD {head}"),
-                    Some(tree) if same_tree(&head_tree, tree) => {
-                        by_tree = by_tree.or(Some(true));
-                        continue;
-                    }
-                    Some(tree) => match tool_state_only(project, tree, &head_tree) {
-                        Ok(true) => {
-                            by_tree = Some(false);
-                            continue;
-                        }
-                        Ok(false) => format!(
-                            "stale: evidence commit {commit} is not HEAD {head}, and the tested tree {tree} is not HEAD's tree {head_tree}"
-                        ),
-                        Err(error) => format!(
-                            "stale: evidence commit {commit} is not HEAD {head}, and the tested tree {tree} could not be compared with HEAD's ({error})"
-                        ),
-                    },
-                };
-                evidence.state = State::Stale;
-                evidence.detail = format!(
-                    "{why}; {}{}",
-                    evidence.detail,
-                    rerun_hint(&evidence.pointer, tree.is_some())
-                );
-                return;
-            }
-            match by_tree {
-                Some(true) => evidence.detail.push_str(&format!(
-                    "; tested before the commit on a tree equal to HEAD's tree {head_tree}, so it tested the committed code"
-                )),
-                Some(false) => evidence.detail.push_str(&format!(
-                    "; tested before the commit on a tree that differs from HEAD's tree {head_tree} only under .adsertio, .chisel, .trammel, .probatio, .libellus or .swarmnotes, so it tested the committed code"
-                )),
-                None => {}
-            }
-        }
+/// Check every paired `(commit, tree)` provenance record against HEAD.
+/// When a record carries `tree`, that tree MUST match `HEAD^{tree}` (modulo
+/// `TOOL_STATE`) even if `commit` also equals `HEAD`, so a dirty run on `HEAD`
+/// with changed code never passes as fresh.
+fn check_provenance(project: &Path, evidence: &mut Evidence) {
+    let (head, head_tree) = match head_commit(project) {
+        Ok(pair) => pair,
         Err(error) => {
             evidence.state = State::Stale;
             evidence.detail = format!(
@@ -291,6 +168,90 @@ fn check_commits(project: &Path, evidence: &mut Evidence) {
                 evidence.detail
             );
             return;
+        }
+    };
+    // Some(true): a tested tree equals HEAD's tree; Some(false): differs only in tool state.
+    let mut by_tree: Option<bool> = None;
+    let mut tree_with_other_commit = false;
+    for entry in &evidence.provenance {
+        match (&entry.commit, &entry.tree) {
+            (commit_opt, Some(tree)) => {
+                let commit_matches = commit_opt.as_deref().is_some_and(|c| same_commit(&head, c));
+                if same_tree(&head_tree, tree) {
+                    if !commit_matches {
+                        tree_with_other_commit = true;
+                    }
+                    by_tree = by_tree.or(Some(true));
+                    continue;
+                }
+                match tool_state_only(project, tree, &head_tree) {
+                    Ok(true) => {
+                        if !commit_matches {
+                            tree_with_other_commit = true;
+                        }
+                        by_tree = Some(false);
+                        continue;
+                    }
+                    Ok(false) => {
+                        let why = match commit_opt {
+                            Some(commit) if !commit_matches => format!(
+                                "stale: evidence commit {commit} is not HEAD {head}, and the tested tree {tree} is not HEAD's tree {head_tree}"
+                            ),
+                            _ => format!(
+                                "stale: tested tree {tree} is not HEAD's tree {head_tree}"
+                            ),
+                        };
+                        evidence.state = State::Stale;
+                        evidence.detail = format!(
+                            "{why}; {}{}",
+                            evidence.detail,
+                            rerun_hint(&evidence.pointer, true)
+                        );
+                        return;
+                    }
+                    Err(error) => {
+                        let why = match commit_opt {
+                            Some(commit) if !commit_matches => format!(
+                                "stale: evidence commit {commit} is not HEAD {head}, and the tested tree {tree} could not be compared with HEAD's ({error})"
+                            ),
+                            _ => format!(
+                                "stale: tested tree {tree} could not be compared with HEAD's ({error})"
+                            ),
+                        };
+                        evidence.state = State::Stale;
+                        evidence.detail = format!(
+                            "{why}; {}{}",
+                            evidence.detail,
+                            rerun_hint(&evidence.pointer, true)
+                        );
+                        return;
+                    }
+                }
+            }
+            (Some(commit), None) => {
+                if same_commit(&head, commit) {
+                    continue;
+                }
+                evidence.state = State::Stale;
+                evidence.detail = format!(
+                    "stale: evidence commit {commit} is not HEAD {head}; {}{}",
+                    evidence.detail,
+                    rerun_hint(&evidence.pointer, false)
+                );
+                return;
+            }
+            (None, None) => {}
+        }
+    }
+    if tree_with_other_commit {
+        match by_tree {
+            Some(true) => evidence.detail.push_str(&format!(
+                "; tested before the commit on a tree equal to HEAD's tree {head_tree}, so it tested the committed code"
+            )),
+            Some(false) => evidence.detail.push_str(&format!(
+                "; tested before the commit on a tree that differs from HEAD's tree {head_tree} only under .adsertio, .chisel, .trammel, .probatio, .libellus or .swarmnotes, so it tested the committed code"
+            )),
+            None => {}
         }
     }
     if evidence.at.is_none() {
