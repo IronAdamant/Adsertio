@@ -25,7 +25,6 @@ pub mod probatio;
 pub mod read;
 pub mod relatum;
 pub mod selector;
-pub mod sigillum_core;
 pub mod sigillum_ev;
 pub(crate) mod sigillum_sig;
 pub mod store;
@@ -34,6 +33,7 @@ pub mod tools;
 pub mod trammel;
 pub mod trammel_idx;
 pub mod trust;
+pub mod velum;
 pub mod verdict;
 
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");

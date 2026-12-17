@@ -64,8 +64,8 @@ The only external programs Adsertio invokes are:
 
 1. **Report ingestion (`src/ingest.rs`):**
    - `adsertio ingest-report --file <path> [--author <agent>] [--json]` and MCP `adsertio_ingest_report` parse `verified: <statement> [| evidence: <pointer>]` lines outside fenced code blocks (any case, optional list marker), validate and read the report before creating the store on first use (MCP restricts paths to regular non-symlink files inside the project), attach valid pointers and check them immediately, leave missing or non-pointer evidence unverified, and skip already-ingested lines on re-run.
-2. **`sigillum:` evidence adapter (`src/sigillum_ev.rs`, `src/trust.rs`) & frozen `src/sigillum_core.rs`:**
-   - `sigillum:<file>@<stamp>`: verifies one project-relative file against a `sha256-c1:` or `sha256:` stamp via the embedded verbatim copy of Sigillum's core (`tests/sigillum_copy.rs` verifies its stamp and conformance vectors).
+2. **`sigillum:` evidence adapter (`src/sigillum_ev.rs`, `src/sigillum_sig.rs`, `src/trust.rs`) & embedded `src/velum/`:**
+   - `sigillum:<file>@<stamp>`: verifies one project-relative file against a `sha256-c1:` or `sha256:` stamp via the embedded verbatim Velum core subset (`src/velum/crypto.rs` + `src/velum/stamp.rs`; `tests/velum_copy.rs` verifies its pinned hashes and conformance vectors).
    - `sigillum:file:<manifest>@<stamp>[#strict]`: verifies the manifest stamp, checks every format-1 `<stamp>  <path>` entry on disk, and with `#strict` fails closed if unlisted regular files exist under the project root.
    - `sigillum:<target>#sig:<sig>`: verifies a detached OpenSSH signature over `sha256-c1` canonical bytes against the account's shared signers file (`<os-home>/.config/sigillum/allowed_signers`, ignoring `HOME`/`USERPROFILE`, refusing symlinks and per-project `@<signers>` overrides) using the system's `ssh-keygen` binary by absolute path (never `PATH`, never `SIGILLUM_BIN`, stripping `\\?\` on Windows). Fails closed if verification fails, the signers file is missing/unusable, or `ssh-keygen` cannot run.
 3. **Self-authored `attestation:` JSON files (`src/attestation.rs`):**

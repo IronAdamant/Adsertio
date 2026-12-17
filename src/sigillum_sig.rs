@@ -8,9 +8,9 @@
 //! `State::Fail` (refuted).
 
 use crate::fsx;
-use crate::sigillum_core::{canonicalise, Scheme};
 use crate::sigillum_ev::{evidence, read_capped, resolve_no_symlinks};
 use crate::trust::{self, SignersState};
+use crate::velum::stamp::{canonicalise, Scheme};
 use crate::verdict::{Evidence, State};
 use std::io::{self, Write};
 use std::path::Path;

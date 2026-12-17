@@ -2,7 +2,7 @@
 //!
 //! Evaluates three pointer shapes inside the project:
 //! - `sigillum:file:<manifest>@<stamp>[#strict]`: checks the manifest's own
-//!   stamp via embedded `sigillum_core.rs`, parses format-1 `<stamp>  <path>`
+//!   stamp via embedded `velum::stamp`, parses format-1 `<stamp>  <path>`
 //!   lines, verifies every listed file on disk, and with `#strict` fails closed
 //!   when unlisted regular files exist under the project root.
 //! - `sigillum:<file>@<stamp>`: verifies one file against `<stamp>`.
@@ -17,7 +17,7 @@ use crate::claim;
 use crate::fsx;
 use crate::read::MAX_EVIDENCE_BYTES;
 use crate::selector::{self, Sigillum as Sel};
-use crate::sigillum_core::{canonicalise, hash, sha256, verify, CanonError, Scheme, Stamp};
+use crate::velum::stamp::{canonicalise, hash, sha256, verify, CanonError, Scheme, Stamp};
 use crate::verdict::{Evidence, State};
 use std::collections::BTreeSet;
 use std::fs;

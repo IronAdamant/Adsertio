@@ -10,8 +10,8 @@
 //! rewrite.
 
 use crate::fsx;
-use crate::sigillum_core::{hash, Scheme, Stamp};
 use crate::store::Store;
+use crate::velum::stamp::{hash, Scheme, Stamp};
 use std::fs;
 
 pub const EVIDENCE_TOOLS: &[&str] = &[
@@ -68,7 +68,7 @@ pub struct Claim {
     pub extra: Vec<Extra>,
 }
 
-/// The `sha256-c1` stamp of UTF-8 text via embedded `sigillum_core.rs`.
+/// The `sha256-c1` stamp of UTF-8 text via embedded `velum::stamp`.
 pub fn c1_stamp(text: &str) -> String {
     match hash(text.as_bytes(), Scheme::C1) {
         Ok(s) => s.to_string(),

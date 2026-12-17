@@ -43,13 +43,13 @@ pub enum Sigillum {
     /// `sigillum:file:<manifest>@<stamp>[#strict]`
     Manifest {
         manifest: String,
-        stamp: crate::sigillum_core::Stamp,
+        stamp: crate::velum::stamp::Stamp,
         strict: bool,
     },
     /// `sigillum:<file>@<stamp>`
     File {
         path: String,
-        stamp: crate::sigillum_core::Stamp,
+        stamp: crate::velum::stamp::Stamp,
     },
     /// `sigillum:<target>#sig:<sig>[@<signers>]`
     DetachedSig {
@@ -230,7 +230,7 @@ pub fn sigillum(path: &str, selector: Option<&str>) -> Result<Sigillum, String> 
             return Err("manifest pointer must end with @<stamp>".into());
         };
         check_rel_subpath(manifest, "manifest path")?;
-        let stamp = crate::sigillum_core::Stamp::parse(stamp_str)
+        let stamp = crate::velum::stamp::Stamp::parse(stamp_str)
             .map_err(|e| format!("invalid sigillum stamp: {e}"))?;
         let strict = match selector {
             None => false,
@@ -274,7 +274,7 @@ pub fn sigillum(path: &str, selector: Option<&str>) -> Result<Sigillum, String> 
         return Err("sigillum pointer requires @<stamp> or #sig:<sig-path>".into());
     };
     check_rel_subpath(file_path, "file path")?;
-    let stamp = crate::sigillum_core::Stamp::parse(stamp_str)
+    let stamp = crate::velum::stamp::Stamp::parse(stamp_str)
         .map_err(|e| format!("invalid sigillum stamp: {e}"))?;
     Ok(Sigillum::File {
         path: file_path.to_string(),

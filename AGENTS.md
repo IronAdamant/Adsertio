@@ -18,7 +18,7 @@ One std-only Rust crate: the `adsertio` CLI and the `adsertio-mcp` stdio server 
 | `src/chisel.rs`, `src/chisel_idx.rs` | Chisel evidence adapter (root store + shards; overlays & individual shards -> `no_adapter`) and per-call index |
 | `src/probatio.rs` | Probatio adapter (`results/*.json` authority over `tally.json`, completeness check via `run.json`, optional `git_commit`/`git_tree`/`timestamp` provenance) |
 | `src/relatum.rs` | Relatum note adapter (`active`/`superseded`/`draft` frontmatter rules) |
-| `src/sigillum_core.rs` | **FROZEN** verbatim copy of Sigillum core (`sha256-c1` / `sha256`, verified by `tests/sigillum_copy.rs`) |
+| `src/velum/` | **FROZEN** verbatim Velum subset (`crypto.rs`, `stamp.rs`; verified by `tests/velum_copy.rs` and `velum embed-check`) |
 | `src/trust.rs` | Account signers file (`<os-home>/.config/sigillum/allowed_signers`, ignoring `HOME`/`USERPROFILE`), system `ssh-keygen` discovery, cleared-env execution, Windows plain-path stripping |
 | `src/sigillum_ev.rs`, `src/sigillum_sig.rs` | `sigillum:` adapter (file stamp, manifest + `#strict`, detached OpenSSH `#sig:` via system `ssh-keygen` against the user's signers file) |
 | `src/attestation.rs` | `attestation:` JSON adapter (optional `#<gate>`, file/test counts, 5-state `tool_ledger`; failures refute, passing self-authored JSON returns `inconclusive`) |
@@ -33,7 +33,7 @@ One std-only Rust crate: the `adsertio` CLI and the `adsertio-mcp` stdio server 
 
 1. **Zero external crates:** `[dependencies]`, `[dev-dependencies]`, and `[build-dependencies]` stay empty; `Cargo.lock` holds strictly **1 package** (`adsertio`). Verified by `tests/zero_deps.rs`.
 2. **Rust-only shipping code:** No runtime scripts added; `.github/workflows/release.yml` builds GitHub release archives (no npm, no crates.io).
-3. **Frozen `src/sigillum_core.rs`:** NEVER edit `src/sigillum_core.rs` directly! It is a verbatim copy of Sigillum's core checked by `tests/sigillum_copy.rs` against `tests/sigillum/core-stamps.txt` and `tests/sigillum/vectors.json`. Only replace wholesale from a released Sigillum core with updated stamp entries.
+3. **Frozen `src/velum/`:** NEVER edit `src/velum/crypto.rs` or `src/velum/stamp.rs` directly! They are verbatim copies from Velum's core checked by `tests/velum_copy.rs` and `velum embed-check src/velum`. Only replace wholesale from a newer Velum release and update the pinned hashes.
 4. **MCP token budget (`tests/tool_budget.rs`):** Compact JSON `tools` array of `tools/list` MUST stay `<= 5,600` bytes (7 tools, every parameter described), and `initialize` `instructions` MUST stay `< 500` bytes with zero escaped characters.
 5. **Read-only & non-executing:** Never call an LLM, never run Trammel/Chisel/Probatio/Relatum, never write into their stores, never create their lock files, and never delete their temp/journal files. Claims store pointers, never copies. Only `git --no-optional-locks` (freshness) and the system `ssh-keygen` binary by absolute path (detached signatures) are ever spawned.
 6. **Never store verdicts; fail closed:** Verdicts are computed fresh on every view (`verdict` in frontmatter is a parse error). Anything an adapter cannot safely interpret returns `unreadable`, never `pass`. A damaged claim fails `view`/`ls`/`check` loudly -- never skip or reset.
@@ -85,7 +85,7 @@ cargo build --release --locked
 
 Every integration test file (verified by `tests/review5.rs` -- keep this list complete whenever adding a test file):
 
-- `tests/attach_ls.rs`, `tests/chisel.rs`, `tests/claims_and_evidence.rs`, `tests/cli_and_groups.rs`, `tests/fixes.rs`, `tests/fresh.rs`, `tests/hostile_input.rs`, `tests/load.rs`, `tests/oslock.rs`, `tests/perf.rs`, `tests/pointer_shapes.rs`, `tests/probatio.rs`, `tests/reader.rs`, `tests/relatum.rs`, `tests/review3.rs`, `tests/review4.rs`, `tests/review5.rs`, `tests/round3.rs`, `tests/round6.rs`, `tests/section2.rs`, `tests/sigillum_copy.rs`, `tests/tool_budget.rs`, `tests/trammel.rs`, `tests/ux.rs`, `tests/v130.rs`, `tests/v140.rs`, `tests/zero_deps.rs`.
+- `tests/attach_ls.rs`, `tests/chisel.rs`, `tests/claims_and_evidence.rs`, `tests/cli_and_groups.rs`, `tests/fixes.rs`, `tests/fresh.rs`, `tests/hostile_input.rs`, `tests/load.rs`, `tests/oslock.rs`, `tests/perf.rs`, `tests/pointer_shapes.rs`, `tests/probatio.rs`, `tests/reader.rs`, `tests/relatum.rs`, `tests/review3.rs`, `tests/review4.rs`, `tests/review5.rs`, `tests/round3.rs`, `tests/round6.rs`, `tests/section2.rs`, `tests/tool_budget.rs`, `tests/trammel.rs`, `tests/ux.rs`, `tests/v130.rs`, `tests/v140.rs`, `tests/velum_copy.rs`, `tests/zero_deps.rs`.
 
 `tests/common/mod.rs` holds shared helpers. Fixtures in `tests/fixtures/probatio/real` and `tests/fixtures/chisel/real-*` were captured from real tool runs; prefer real fixtures over hand-crafted JSON.
 

@@ -1,26 +1,51 @@
-//! `src/sigillum_core.rs` is a verbatim copy of Sigillum's core
-//! (docs/EMBEDDING.md in Sigillum). These tests fail if the copy was edited
-//! or if it does not meet Sigillum's conformance vectors.
+//! `src/velum/` embeds Velum's frozen `crypto.rs` + `stamp.rs` subset verbatim
+//! (see `docs/EMBEDDING.md` in Velum). These tests fail if either copied file
+//! drifts from its pinned Velum SHA-256 hash or fails the canonical stamp
+//! conformance vectors.
 
-#[path = "../src/sigillum_core.rs"]
-#[allow(dead_code)]
-mod sigillum_core;
+use std::fs;
+use std::path::Path;
 
 use adsertio::json::{self, Value};
-use sigillum_core::{canonicalise, hash, verify, CanonError, Scheme, Stamp};
+use adsertio::velum::crypto::sha256_hex;
+use adsertio::velum::stamp::{canonicalise, hash, verify, CanonError, Scheme, Stamp};
+
+const EXPECTED_FILES: &[(&str, &str)] = &[
+    (
+        "crypto.rs",
+        "2a776531d786a0f01cc657cc6020f3a1a9c5aa1c97a8e419c0086e1bf50cebfd",
+    ),
+    (
+        "stamp.rs",
+        "ba9ebcf492419381b73f6507bf029915f8c47984eaaf0e8bc5d28bfcd9b5ec65",
+    ),
+];
+
+fn normalize_crlf(bytes: &[u8]) -> Vec<u8> {
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'\r' && i + 1 < bytes.len() && bytes[i + 1] == b'\n' {
+            i += 1;
+            continue;
+        }
+        out.push(bytes[i]);
+        i += 1;
+    }
+    out
+}
 
 #[test]
-fn copy_is_a_released_sigillum_core() {
-    let core = include_str!("../src/sigillum_core.rs");
-    let stamp = hash(core.as_bytes(), Scheme::C1).unwrap().to_string();
-    let listed = include_str!("sigillum/core-stamps.txt")
-        .lines()
-        .filter(|l| !l.starts_with('#'))
-        .any(|l| l.split_whitespace().nth(1) == Some(stamp.as_str()));
-    assert!(
-        listed,
-        "src/sigillum_core.rs is not a released copy: {stamp}"
-    );
+fn velum_subset_matches_pinned_hashes() {
+    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("src/velum");
+    for &(name, expected) in EXPECTED_FILES {
+        let raw = fs::read(dir.join(name)).unwrap_or_else(|e| panic!("read {name}: {e}"));
+        let actual = sha256_hex(&normalize_crlf(&raw));
+        assert_eq!(
+            actual, expected,
+            "src/velum/{name} drifted from pinned Velum release"
+        );
+    }
 }
 
 fn unhex(h: &str) -> Vec<u8> {
@@ -71,7 +96,7 @@ fn conformance_vectors() {
 }
 
 #[test]
-fn the_crate_uses_the_same_copy() {
+fn the_crate_uses_the_embedded_velum_stamp() {
     assert_eq!(
         adsertio::claim::c1_stamp("hello"),
         "sha256-c1:5891b5b522d5df086d0ff0b110fbd9d21bb4fc7163af34d08286a2e846f6be03"
