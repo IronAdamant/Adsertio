@@ -66,6 +66,10 @@ pub fn apply_with_mode(project: &Path, created: &str, evidence: &mut Evidence, s
         check_provenance(project, evidence);
         return;
     }
+    if evidence.untracked_provenance {
+        stale_by_time(evidence);
+        return;
+    }
     // Run before the claim (a hand-back: test first, claim after). A pass
     // tied to HEAD's commit, or to a tested tree that is HEAD's, tested the
     // code the project has now, so when it ran does not matter.

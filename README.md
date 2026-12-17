@@ -191,7 +191,7 @@ Note: a `probatio mutate diff` run is always `inconclusive` as a whole-run point
 
 #### Freshness Rules
 
-- A pass recorded on `HEAD` (or whose recorded `git_tree` equals `HEAD^{tree}`, or differs only in `.adsertio`, `.chisel`, `.trammel`, `.probatio`) is fresh even if it ran before the claim ("ran before the claim"), supporting both test-then-claim hand-backs and claim-then-test workflows.
+- A pass recorded on `HEAD` (or whose recorded `git_tree` equals `HEAD^{tree}`, or differs only in `.adsertio`, `.chisel`, `.trammel`, `.probatio`, `.libellus`, `.swarmnotes`) is fresh even if it ran before the claim ("ran before the claim"), supporting both test-then-claim hand-backs and claim-then-test workflows.
 - A pass on a different commit (with no matching tree) or older than the claim with no commit/tree is downgraded to `stale`. Failures always refute regardless of age.
 - Under `--staged` / `staged: true`, every passing evidence item MUST have a recorded git tree matching `git write-tree` (modulo tool-state dirs).
 - Relatum rules and Trammel constraints are state (never stale). Legacy Probatio runs without `run.json` provenance remain `no timestamp` (not stale); Probatio 0.13.0+ runs with provenance follow the commit/tree freshness rules.

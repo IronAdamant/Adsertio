@@ -707,18 +707,21 @@ fn stale_tree_with_head_commit_and_mixed_step_plans_are_rejected() {
     // - plan 2: step 3 has commit=HEAD AND tree=OLD_TREE -> MUST be stale!
     // - plan 3: step 4 has commit=HEAD (no tree), step 5 has tree=OLD_TREE (no commit) -> MUST be stale!
     // - plan 4: step 6 has commit=HEAD, step 7 has NO commit/tree -> MUST NOT unlock p0 disproven!
+    // - plan 5: step 8 has commit=HEAD+tree=HEAD_TREE (fresh), step 9 has at=1000 with NO commit/tree -> MUST stay stale on non-blocking claim!
     fs::create_dir_all(dir.join(".trammel")).unwrap();
     fs::write(
         dir.join(".trammel/store"),
         format!(
-            r#"{{"schema_version":1,"plans":[{{"id":1}},{{"id":2}},{{"id":3}},{{"id":4}}],"steps":[
+            r#"{{"schema_version":1,"plans":[{{"id":1}},{{"id":2}},{{"id":3}},{{"id":4}},{{"id":5}}],"steps":[
               {{"id":1,"plan_id":1,"verification":{{"passed":true,"tree":"{head_tree}","at":4102444800}}}},
               {{"id":2,"plan_id":1,"verification":{{"passed":true,"commit":"{old_commit}","at":4102444800}}}},
               {{"id":3,"plan_id":2,"verification":{{"passed":true,"commit":"{head}","tree":"{old_tree}","at":4102444800}}}},
               {{"id":4,"plan_id":3,"verification":{{"passed":true,"commit":"{head}","at":4102444800}}}},
               {{"id":5,"plan_id":3,"verification":{{"passed":true,"tree":"{old_tree}","at":4102444800}}}},
               {{"id":6,"plan_id":4,"verification":{{"passed":true,"commit":"{head}","at":4102444800}}}},
-              {{"id":7,"plan_id":4,"verification":{{"passed":true,"at":4102444800}}}}
+              {{"id":7,"plan_id":4,"verification":{{"passed":true,"at":4102444800}}}},
+              {{"id":8,"plan_id":5,"verification":{{"passed":true,"commit":"{head}","tree":"{head_tree}","at":4102444800}}}},
+              {{"id":9,"plan_id":5,"verification":{{"passed":true,"at":1000}}}}
             ]}}"#
         ),
     )
@@ -767,6 +770,27 @@ fn stale_tree_with_head_commit_and_mixed_step_plans_are_rejected() {
         assert_ne!(code, 0, "{id} ({ptr}) unexpectedly unlocked p0 disproven");
         assert!(err.contains("disproven"), "{id}: {err}");
     }
+
+    // Non-blocking claim on plan-5 (1 HEAD step + 1 old untracked step) MUST stay stale/unverified
+    let (code, _, err) = cli_out(
+        &dir,
+        &[
+            "claim",
+            "--id",
+            "nb-plan5",
+            "--summary",
+            "Plan with one HEAD step and one old untracked step",
+            "--evidence",
+            "trammel:.trammel/store#plan-5",
+        ],
+    );
+    assert_eq!(code, 0, "{err}");
+    let (code, view_out, err) = cli_out(&dir, &["view", "--id", "nb-plan5"]);
+    assert_eq!(code, 0, "{err}");
+    assert!(
+        view_out.contains("\"verdict\":\"unverified\"") && view_out.contains("\"state\":\"stale\""),
+        "old untracked step was improperly waived by sibling HEAD step: {view_out}"
+    );
 }
 
 #[test]
@@ -974,7 +998,7 @@ fn verifier_crash_locked_sig_and_no_verbatim_prefix_sent_to_verifier() {
         assert_eq!(ev_locked.state, State::Unreadable, "{}", ev_locked.detail);
     }
 
-    // 3. Verifier wrapper that rejects any `\\?\` argument -> proves plain_path actually strips `\\?\`
+    // 3. Verifier wrapper that rejects any `\\?\` or `//?/` argument -> proves plain_path actually strips verbatim prefixes
     #[cfg(windows)]
     {
         let check_bin = scratch_dir.join("reject-verbatim.cmd");
@@ -982,10 +1006,25 @@ fn verifier_crash_locked_sig_and_no_verbatim_prefix_sent_to_verifier() {
         fs::write(
             &check_bin,
             format!(
-                "@echo off\r\nfor %%A in (%*) do (\r\n  echo %%~A | \"%SystemRoot%\\System32\\findstr.exe\" /b /c:\"\\\\?\\\" >nul && (\r\n    echo saw verbatim prefix %%~A 1>&2\r\n    exit /b 99\r\n  )\r\n)\r\n\"{sys_str}\" %*\r\n"
+                "@echo off\r\nsetlocal enabledelayedexpansion\r\n:loop\r\nif \"%~1\"==\"\" goto run\r\nset \"arg=%~1\"\r\nif \"!arg:~0,4!\"==\"\\\\?\\\" (\r\n  echo saw verbatim prefix !arg! 1>&2\r\n  exit /b 99\r\n)\r\nif \"!arg:~0,4!\"==\"//?/\" (\r\n  echo saw verbatim prefix !arg! 1>&2\r\n  exit /b 99\r\n)\r\nshift\r\ngoto loop\r\n:run\r\n\"{sys_str}\" %*\r\n"
             ),
         )
         .unwrap();
+        // Self-check: wrapper MUST fail with exit 99 when actually handed a verbatim prefix
+        for bad_arg in [r"\\?\C:\probe.txt", "//?/C:/probe.txt"] {
+            let probe = Command::new(&check_bin)
+                .arg("-f")
+                .arg(bad_arg)
+                .output()
+                .unwrap();
+            assert_eq!(
+                probe.status.code(),
+                Some(99),
+                "reject-verbatim.cmd failed to reject {bad_arg}: stdout={} stderr={}",
+                String::from_utf8_lossy(&probe.stdout),
+                String::from_utf8_lossy(&probe.stderr)
+            );
+        }
         let canon_signers = fs::canonicalize(&signers).unwrap();
         assert!(
             canon_signers.to_string_lossy().starts_with(r"\\?\"),

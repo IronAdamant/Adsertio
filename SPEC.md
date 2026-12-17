@@ -96,6 +96,10 @@ Ids in Trammel selectors are the row `id`, not `step_index`.
 | same | `mutant:<id>` | `results/<id>.json` has outcome `killed` | outcome `survived` | another Probatio outcome: `inconclusive`. An outcome Probatio does not write: `unreadable` |
 | same | `ledger` | never | never | `inconclusive`, with the entry count |
 | `relatum:<store>` (normally `.swarmnotes`) | `<note-id>` | the note exists, its frontmatter is sound, and `status` is `active` or absent | `status` is `superseded`; the detail names `superseded_by` and says to point the claim at it | `status` is `draft`: `inconclusive`. The store or the note file is not there: `missing`. No note id, a bad note id, damaged frontmatter (including a note that is not `superseded` but has a `superseded_by`, which `relatum get` also refuses), not UTF-8, over the size limit, or a path leaving the project: `unreadable` |
+| `sigillum:<file>@<stamp>` | none | the regular file (no symlinks) inside the project matches the `sha256-c1:` or `sha256:` stamp | the file hash does not match `<stamp>` | missing file: `missing`; symlink, non-regular file, or unsafe path: `unreadable` |
+| `sigillum:file:<manifest>@<stamp>` | none, or `strict` | the manifest matches `<stamp>` and every listed file matches its stamp (and under `#strict`, no unlisted regular files exist in the manifest folder) | the manifest or any listed file hash mismatches, or an unlisted file exists under `#strict` | missing manifest or listed file: `missing`; symlink or malformed manifest: `unreadable` |
+| `sigillum:<target>#sig:<sig>` | `sig:<sig>` | detached OpenSSH signature verifies over `sha256-c1` canonical bytes against `<os-home>/.config/sigillum/allowed_signers` via system `ssh-keygen` | signature fails verification or key is not in `allowed_signers` | missing target or `.sig`: `missing`; missing/unusable signers file, missing system `ssh-keygen`, symlink, locked file, or verifier crash: `unreadable` |
+| `attestation:<json-path>` | none, or `<gate>` | never (a self-authored JSON file is not independent proof) | non-zero exit code, zero executed tests, `passed: false`, or failing ledger entry | otherwise `inconclusive` (missing file: `missing`; invalid JSON or unsafe path: `unreadable`) |
 
 `killed` with `cause` `build` is `unviable`. It is not a kill and not a survivor.
 The outcomes Probatio writes are `killed`, `survived`, `timeout`,
@@ -229,8 +233,9 @@ then indexed, so a read holds about the file's size plus that index.
   the commit is not HEAD but `tree` equals `git rev-parse HEAD^{tree}`, the
   pass is fresh: the tested code is exactly the committed code. It is also
   fresh when `git diff-tree -r` between the two trees lists only paths under
-  `.adsertio/`, `.chisel/`, `.trammel/` or `.probatio/` (claims and evidence
-  written around the run and committed with it). The detail then says the
+  `.adsertio/`, `.chisel/`, `.trammel/`, `.probatio/`, `.libellus/`, or
+  `.swarmnotes/` (claims and tool state written around the run and committed
+  with it). The detail then says the
   pass was tested before the commit on that tree. Any other difference is
   `stale`, and the detail names both trees. A tree that cannot be compared
   (git does not have it) is `stale`. `tree` must be 40 or 64 hex digits; any
@@ -279,12 +284,15 @@ file fails the whole view and the whole list. It is not left out.
 
 ## 6. MCP tools
 
-- `adsertio_claim` `{summary, evidence?, author?, body?, id?, tags?}` returns
+- `adsertio_claim` `{summary, evidence?, author?, body?, id?, tags?, severity?, finding_state?}` returns
   `{id, evidence}`. Without `id`, one is made from the summary. Never overwrites.
+  Blocking findings (`p0`/`p1`) cannot be recorded as `finding_state: "disproven"`
+  without fresh HEAD-matched Trammel/Probatio evidence or a valid OpenSSH
+  signature (and zero failing pointers).
 - `adsertio_claim` `{claims}` records several claims in one call and returns
   `{ids, count}`, the ids in the order of the items. `claims` is a list of 1
   to 50 objects, each with the fields of one claim (`summary` required;
-  `evidence`, `id`, `author`, `body`, `tags` optional). Passing `claims` and
+  `evidence`, `id`, `author`, `body`, `tags`, `severity`, `finding_state` optional). Passing `claims` and
   any single-claim field together is an error. Semantics:
   1. Every item is checked before anything is written: its fields (an unknown
      field is an error), summary, pointers, author, tags, body, id, and size.
@@ -298,15 +306,16 @@ file fails the whole view and the whole list. It is not left out.
      after the check), the call is an error that names the failed item and
      lists the ids written and the items not written. Nothing written is
      undone, and the items after the failure are not tried.
-- `adsertio_attach` `{id, evidence}` adds pointers to an existing claim and
-  returns `{id, evidence, added}`. `evidence` is still the new count. `added`
-  is the pointers this call wrote, in order. A bad pointer, an empty list, or a
-  duplicate (in the request, or already on the claim) is an error and writes
-  nothing. Only that claim file is replaced. A claim holds at most 50 pointers.
-  Attach will not go past that.
+- `adsertio_attach` `{id, evidence?, severity?, finding_state?}` adds pointers
+  or updates finding metadata on an existing claim and returns
+  `{id, evidence, added}`. `evidence` is still the new count. `added`
+  is the pointers this call wrote, in order. A bad pointer, an empty update, a
+  drifted/unstamped claim, or a duplicate (in the request, or already on the
+  claim) is an error and writes nothing. Only that claim file is replaced. A
+  claim holds at most 50 pointers. Attach will not go past that.
 - `adsertio_attach` `{items}` attaches to several claims in one call and
   returns `{claims: [{id, evidence, added}]}`. `items` is a list of 1 to 50
-  `{id, evidence}`, one item per claim (two items naming one claim is an
+  `{id, evidence?, severity?, finding_state?}`, one item per claim (two items naming one claim is an
   error). Every item is checked against its claim first, as a single attach
   checks it; any failure writes nothing and names the item
   (`attach item 2: ...`). Then each claim is updated under its own lock, and
@@ -328,8 +337,10 @@ file fails the whole view and the whole list. It is not left out.
   It first removes temp files in `claims` over an hour old and any lock file
   1.3 left there, and lists the temp files that remain in `stray_temp_files`
   (they do not fail it). It never deletes a file in `.adsertio/locks/`.
-- `adsertio_view` `{id?, verdict?, states?, compact?, limit?, offset?, after?}`
+- `adsertio_view` `{id?, verdict?, states?, author?, tag?, score?, compact?, staged?, limit?, offset?, after?}`
   returns `{claims, counts, counts_complete, truncated, next_offset, next_after, hint?}`.
+  With `staged: true` (`--staged`), every passing pointer must carry a git tree
+  matching `git write-tree` (modulo the six tool-state folders).
   Each claim has `id`, `summary`, `verdict`, and `evidence` (`pointer`, `state`,
   and `detail` unless `compact` is true). `states` is a list of `verified`,
   `refuted`, and `unverified`. Pass `verdict` or `states`, not both. `counts`
@@ -409,7 +420,10 @@ file fails the whole view and the whole list. It is not left out.
     one file name (non-empty, no `/`, `\` or `..`). `#ledger` is accepted:
     it is a valid shape that never passes;
   - Relatum: a note id after `#` (section 3), and a path that names the
-    store folder: a path ending in `.md` (after any trailing `/`) is refused.
+    store folder: a path ending in `.md` (after any trailing `/`) is refused;
+  - Sigillum: `<file>@<stamp>`, `file:<manifest>@<stamp>[#strict]`, or
+    `<target>#sig:<sig>` (inline `@<signers>` overrides are refused);
+  - Attestation: a relative JSON path with optional `#<gate>` selector.
 
   Everything else is judged when the claim is viewed: whether the file, row,
   run or note is there (`missing`), whether it can be read (`unreadable`),
@@ -428,6 +442,11 @@ file fails the whole view and the whole list. It is not left out.
   offered only when it would itself be accepted.
 - `adsertio_guide` `{}` returns pointer shapes, the verdict rule, paging, and
   what to call after compaction. It does not read the store.
+- `adsertio_ingest_report` `{file, author?}` parses `verified:` lines from a
+  project-contained Markdown/text report (skipping fenced code blocks),
+  auto-creates the store once the report is read, creates claims idempotently,
+  checks verifiable pointers, and returns `{created, skipped, unverified, verified, refuted, claims}`.
+  CLI: `adsertio ingest-report --file <path> [--author <agent>] [--json]`.
 - `adsertio_doctor` `{fix?}` returns `{ok, checks, fixed?}`. See section 7.
 
 One `view` or `check` call reads a given Trammel snapshot, Chisel snapshot, or
@@ -441,7 +460,7 @@ missing required arguments, and values outside an `enum` are errors with
 
 ## 7. Hook and doctor
 
-**`adsertio hook --host claude|cursor|generic`** (CLI only; default
+**`adsertio hook --host claude|cursor|agy|generic`** (CLI only; default
 `generic`) prints a snippet for a person to paste. It takes only `--host`,
 under the same flag rules as every command: an unknown, repeated, or empty
 flag, or an unknown host, is a usage error. Adsertio does not install the
@@ -466,12 +485,15 @@ command has no shell syntax (no `&&`, `||`, quotes, `~`, or variables).
 - `cursor`: JSON for `.cursor/hooks.json`, a `sessionStart` command that adds
   `--wrap cursor`. Cursor's `preCompact` cannot add text, so the snippet says
   to run the view again after compaction.
+- `agy`: JSON for `.agents/hooks.json` (or `~/.gemini/config/hooks.json`), a
+  `SessionStart` command that adds `--wrap agy`.
 - `generic`: the command line alone.
 
-`adsertio view --wrap cursor|claude-subagent` (CLI only) prints the view's
+`adsertio view --wrap cursor|claude-subagent|agy` (CLI only) prints the view's
 JSON as text inside the JSON the host reads: `{"additional_context": ...}`
-for Cursor, and `{"hookSpecificOutput": {"hookEventName": "SubagentStart",
-"additionalContext": ...}}` for a Claude Code sub-agent. The text starts with
+for Cursor, `{"hookSpecificOutput": {"hookEventName": "SubagentStart",
+"additionalContext": ...}}` for a Claude Code sub-agent, and
+`{"additionalContext": ...}` for AGY. The text starts with
 one line saying these are the claims that are not verified.
 
 **`adsertio doctor [--fix]`** and the MCP tool `adsertio_doctor` `{fix?}`
@@ -494,6 +516,7 @@ when every check passes. The CLI prints the JSON either way and exits 0 when
 | `trammel_store`, `chisel_store` | the file is over the 1 GiB limit, or present and not readable by Adsertio (read the way a pointer reads it, shared lock included) |
 | `probatio` | `.probatio` is not a folder, or a run folder in it (one holding `results/`, `run.json`, `tally.json` or `ledger.json`, up to two levels down, at most 50) is `unreadable` |
 | `relatum` | `.swarmnotes` is present and is not a folder inside the project, or a note in it (a `*.md` file whose path makes a note id, dot-names skipped, symlinked folders not followed, at most 2000) is `unreadable` read the way a pointer reads it. The detail counts the active, draft and superseded notes. Absent passes |
+| `signers` | `<os-home>/.config/sigillum/allowed_signers` is unusable (symlink, directory, or unreadable). Present or absent passes, reporting the resolved path, system `ssh-keygen` verifier, and a note if a legacy `.agent/allowed_signers` file exists |
 | `binaries` | `adsertio` and `adsertio-mcp` are not both in the folder of the running program |
 
 Without a store, the store checks are left out and the rest run in the

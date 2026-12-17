@@ -409,8 +409,20 @@ mod tests {
                 PathBuf::from(r"C:\Users\alice\file.txt")
             );
             assert_eq!(
+                plain_path(Path::new("//?/C:/Users/alice/file.txt")),
+                PathBuf::from("C:/Users/alice/file.txt")
+            );
+            assert_eq!(
                 plain_path(Path::new(r"\\?\UNC\server\share\file.txt")),
                 PathBuf::from(r"\\server\share\file.txt")
+            );
+            assert_eq!(
+                plain_path(Path::new(r"\\?\unc\server\share\file.txt")),
+                PathBuf::from(r"\\server\share\file.txt")
+            );
+            assert_eq!(
+                plain_path(Path::new("//?/unc/server/share/file.txt")),
+                PathBuf::from(r"\\server/share/file.txt")
             );
             assert_eq!(
                 plain_path(Path::new(r"C:\Users\alice\file.txt")),
