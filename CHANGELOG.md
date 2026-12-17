@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 1.8.0 (2026-12-18)
 
 Hardening from a field report and code review: report ingestion, rejection of self-authored attestations, shared per-user signers file with system `ssh-keygen`, missing-stamp drift detection, complete tool parameter descriptions, plain-word messages, and removal of SQLite legacy hints.
 
