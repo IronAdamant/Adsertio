@@ -11,6 +11,7 @@ use std::collections::{HashMap, HashSet};
 pub struct Stamp {
     pub at: Option<f64>,
     pub commits: Vec<String>,
+    pub trees: Vec<Option<String>>,
     pub malformed: bool,
 }
 
@@ -19,6 +20,7 @@ impl Stamp {
         Stamp {
             at: None,
             commits: Vec::new(),
+            trees: Vec::new(),
             malformed: false,
         }
     }
@@ -284,6 +286,9 @@ fn parse_verification(parser: &mut Parser<'_>, depth: usize) -> Result<Ver, Json
     let mut commit: Option<String> = None;
     let mut commit_bad = false;
     let mut commit_seen = false;
+    let mut tree: Option<String> = None;
+    let mut tree_bad = false;
+    let mut tree_seen = false;
     parser.with_object(depth, |parser, key, depth| {
         match key {
             "passed" => {
@@ -310,22 +315,44 @@ fn parse_verification(parser: &mut Parser<'_>, depth: usize) -> Result<Ver, Json
                     parser.skip_value(depth)?;
                 }
             }
+            "tree" | "git_tree" => {
+                tree_seen = true;
+                if matches!(parser.kind()?, Kind::String) {
+                    tree = Some(parser.take_string()?);
+                } else {
+                    tree_bad = true;
+                    parser.skip_value(depth)?;
+                }
+            }
             _ => parser.skip_value(depth)?,
         }
         Ok(())
     })?;
     Ok(Ver::Object {
         pass: passed,
-        stamp: stamp_of(at_seen, at, commit_seen, commit, commit_bad),
+        stamp: stamp_of(
+            at_seen,
+            at,
+            commit_seen,
+            commit,
+            commit_bad,
+            tree_seen,
+            tree,
+            tree_bad,
+        ),
     })
 }
 
+#[allow(clippy::too_many_arguments)]
 fn stamp_of(
     at_seen: bool,
     at: Option<Number>,
     commit_seen: bool,
     commit: Option<String>,
     commit_bad: bool,
+    tree_seen: bool,
+    tree: Option<String>,
+    tree_bad: bool,
 ) -> Stamp {
     let at_value = at.as_ref().map(Number::as_value);
     let (at, bad_time) = crate::fresh::read_time(if at_seen {
@@ -344,6 +371,7 @@ fn stamp_of(
         return Stamp {
             at: None,
             commits: Vec::new(),
+            trees: Vec::new(),
             malformed: true,
         };
     }
@@ -357,16 +385,33 @@ fn stamp_of(
     } else {
         crate::fresh::read_commit(commit_value.as_ref())
     };
-    if bad_commit {
+    let tree_value = match (tree_seen, tree) {
+        (false, _) => None,
+        (true, Some(text)) => Some(Value::String(text)),
+        (true, None) => Some(Value::Bool(false)),
+    };
+    let (tree, bad_tree) = if tree_bad {
+        (None, true)
+    } else {
+        crate::fresh::read_tree(tree_value.as_ref())
+    };
+    if bad_commit || bad_tree {
         return Stamp {
             at,
             commits: Vec::new(),
+            trees: Vec::new(),
             malformed: true,
         };
     }
+    let (commits, trees) = match (commit, tree) {
+        (Some(c), t) => (vec![c], vec![t]),
+        (None, Some(t)) => (Vec::new(), vec![Some(t)]),
+        (None, None) => (Vec::new(), Vec::new()),
+    };
     Stamp {
         at,
-        commits: commit.into_iter().collect(),
+        commits,
+        trees,
         malformed: false,
     }
 }
@@ -374,6 +419,7 @@ fn stamp_of(
 fn merge_stamp(into: &mut Stamp, step: &Stamp) {
     into.at = older(into.at, step.at);
     into.commits.extend(step.commits.iter().cloned());
+    into.trees.extend(step.trees.iter().cloned());
     into.malformed |= step.malformed;
 }
 
@@ -606,6 +652,7 @@ fn clone_stamp(stamp: &Stamp) -> Stamp {
     Stamp {
         at: stamp.at,
         commits: stamp.commits.clone(),
+        trees: stamp.trees.clone(),
         malformed: stamp.malformed,
     }
 }

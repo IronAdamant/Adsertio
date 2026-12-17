@@ -133,7 +133,7 @@ path is also resolved, so `.CHISEL/OVERLAYS/...` or a symlink into the
 overlays folder is caught.
 
 A Relatum note id is the note's path under the store without `.md`: segments
-matching `_?[a-z0-9][a-z0-9-]*`, joined by `/` (Relatum SPEC section 2). The
+matching `_?[a-z0-9][a-z0-9-]*`, joined by `/` (Relatum note id grammar). The
 pointer reads `<store>/<note-id>.md`, nothing else. The supersede chain is not
 followed: a pointer judges the note it names, so a superseded note fails even
 when its replacement is active, and the claim should be pointed at the
@@ -195,10 +195,6 @@ included, may be up to 64 MiB. A larger file is `unreadable`, and the detail
 gives its size, the limit, and why: the file is read whole into memory and
 then indexed, so a read holds about the file's size plus that index.
 
-**SQLite.** A file that starts with `SQLite format 3` is `unreadable`. For
-Trammel and Chisel the detail says to run that tool's `migrate`. There is no
-SQLite reader. The live stores are JSON.
-
 **Freshness.** Applied only to a pointer that would otherwise `pass`:
 
 - A timestamp (`verification.at` or `recorded_at`) more than a second older
@@ -253,9 +249,9 @@ Per pointer, `read_evidence` returns a state:
 | `pass` | The evidence says the claim holds. |
 | `fail` | The evidence says it does not. |
 | `missing` | The file, the row, or the Relatum note is not there, or a step has not been verified yet. |
-| `unreadable` | Outside the project, the wrong kind of file, over the size limit (below), not UTF-8, a symlink route out, SQLite, bad JSON, bad magic, damaged note frontmatter, or a selector the adapter rejects. |
+| `unreadable` | Outside the project, the wrong kind of file, over the size limit (below), not UTF-8, a symlink route out, bad JSON, bad magic, damaged note frontmatter, or a selector the adapter rejects. |
 | `no_adapter` | Recognised, and not interpreted. Worktree overlays. Not proof. |
-| `inconclusive` | Read, and neither a pass nor a fail. A mutation timeout, a run with no kill and no survivor, an unchecked ledger, a Relatum draft. |
+| `inconclusive` | Read, and neither a pass nor a fail. A mutation timeout, a run with no kill and no survivor, an unchecked ledger, a Relatum draft, or an unsigned self-authored attestation. |
 | `stale` | Was a pass, and is older than the claim (with no HEAD commit or tree) or tied to a commit that is not HEAD (unless Chisel's recorded tree shows it tested the committed code). |
 
 Per claim, `combine`:

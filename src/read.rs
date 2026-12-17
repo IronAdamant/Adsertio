@@ -5,8 +5,7 @@
 //! A journal line replaces the Trammel document only when that line is JSON
 //! and carries `schema_version`. A line that does not is an error, not a skip.
 //! A Chisel compact table that cannot be expanded is an error, not rows we
-//! pretend are absent. A file that starts with the SQLite header is refused
-//! with a pointer at that tool's migrate command.
+//! pretend are absent.
 
 use crate::fsx;
 use crate::json::{self, Value};
@@ -51,21 +50,6 @@ pub struct Snapshot {
     pub journal_applied: bool,
 }
 
-/// What to tell a caller who pointed at a SQLite file. There is no SQLite
-/// reader here: both tools publish a JSON snapshot, and the old database is
-/// left for that tool's own migrate command.
-pub fn sqlite_message(tool: &str) -> String {
-    match tool {
-        "trammel" => "this file starts with the SQLite header, so it is not the JSON snapshot. Run trammel migrate and point at .trammel/store".into(),
-        "chisel" => "this file starts with the SQLite header, so it is not the JSON snapshot. Run chisel migrate and point at .chisel/store".into(),
-        _ => "this file starts with the SQLite header, which Adsertio does not read".into(),
-    }
-}
-
-pub fn is_sqlite(bytes: &[u8]) -> bool {
-    bytes.starts_with(b"SQLite format 3")
-}
-
 /// The live Trammel document: the snapshot, then any journal lines that
 /// carry `schema_version`. A damaged snapshot is [`ReadError::Unreadable`],
 /// never an empty plan list, even when a journal sits beside it.
@@ -93,9 +77,6 @@ pub fn load_trammel_text(project: &Path, rel: &str) -> Result<TrammelText, ReadE
     let parent = parent_dir(&project.join(rel))?;
     let _guard = lock_sibling(project, &parent, "lock")?;
     let bytes = read_bytes(&path, rel, MAX_STORE_BYTES)?;
-    if is_sqlite(&bytes) {
-        return Err(ReadError::Unreadable(sqlite_message("trammel")));
-    }
     let text = decode(bytes, rel)?;
     // A damaged snapshot is unreadable even when a journal sits beside it.
     // Validating here does not build a value; the caller parses the document
@@ -123,16 +104,13 @@ pub fn check_trammel_schema(doc: &Value, rel: &str) -> Result<(), ReadError> {
     }
 }
 
-/// One Chisel snapshot as text, after the shared lock, the size cap, and the
-/// SQLite check. Magic and compact tables are the caller's job.
+/// One Chisel snapshot as text, after the shared lock and the size cap.
+/// Magic and compact tables are the caller's job.
 pub fn load_chisel_text(project: &Path, rel: &str) -> Result<String, ReadError> {
     let path = open_contained(project, rel)?;
     let parent = parent_dir(&project.join(rel))?;
     let _guard = lock_sibling(project, &parent, "chisel.lock")?;
     let bytes = read_bytes(&path, rel, MAX_STORE_BYTES)?;
-    if is_sqlite(&bytes) {
-        return Err(ReadError::Unreadable(sqlite_message("chisel")));
-    }
     decode(bytes, rel)
 }
 
@@ -148,7 +126,7 @@ pub fn rows_from_table(value: Value, label: &str, key: &str) -> Result<Vec<Value
     }
 }
 
-/// One JSON file inside the project: size cap, SQLite header, UTF-8, then
+/// One JSON file inside the project: size cap, UTF-8, then
 /// the strict parser. A folder is [`ReadError::Unreadable`].
 pub fn read_json(project: &Path, rel: &str, tool: &str) -> Result<Value, ReadError> {
     let path = open_contained(project, rel)?;
@@ -157,11 +135,8 @@ pub fn read_json(project: &Path, rel: &str, tool: &str) -> Result<Value, ReadErr
 
 /// Parse a file that the caller has already checked is a regular file inside
 /// the project. Symlinks still go through [`read_json`], which resolves them.
-pub fn read_json_file(path: &Path, label: &str, tool: &str) -> Result<Value, ReadError> {
+pub fn read_json_file(path: &Path, label: &str, _tool: &str) -> Result<Value, ReadError> {
     let bytes = read_bytes(path, label, MAX_EVIDENCE_BYTES)?;
-    if is_sqlite(&bytes) {
-        return Err(ReadError::Unreadable(sqlite_message(tool)));
-    }
     let text = decode(bytes, label)?;
     parse_json(&text, label)
 }
@@ -174,9 +149,6 @@ pub fn read_chisel(project: &Path, rel: &str) -> Result<Snapshot, ReadError> {
     let parent = parent_dir(&project.join(rel))?;
     let _guard = lock_sibling(project, &parent, "chisel.lock")?;
     let bytes = read_bytes(&path, rel, MAX_STORE_BYTES)?;
-    if is_sqlite(&bytes) {
-        return Err(ReadError::Unreadable(sqlite_message("chisel")));
-    }
     let text = decode(bytes, rel)?;
     let mut doc = parse_json(&text, rel)?;
     match doc.get("magic").and_then(Value::as_str) {
@@ -335,9 +307,6 @@ fn journal_line(project: &Path, dir: &Path) -> Result<Option<String>, ReadError>
     }
     contained(project, &journal)?;
     let bytes = read_bytes(&journal, "journal", MAX_STORE_BYTES)?;
-    if is_sqlite(&bytes) {
-        return Err(ReadError::Unreadable(sqlite_message("trammel")));
-    }
     let text = decode(bytes, "journal")?;
     let mut chosen: Option<String> = None;
     for (index, line) in text.lines().enumerate() {

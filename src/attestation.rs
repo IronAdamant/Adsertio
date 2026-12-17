@@ -1,16 +1,21 @@
 //! The generic `attestation:` JSON evidence adapter.
 //!
 //! Reads a JSON attestation file inside the project (`<= MAX_EVIDENCE_BYTES`)
-//! and enforces:
+//! and checks:
 //! - Optional `#<gate>` selector match against top-level `"gate"`.
-//! - `IDEA-12` Control 2 denominator honesty (`exit_code`, `scanned_file_count`,
+//! - File and test counts (`exit_code`, `scanned_file_count`,
 //!   `skipped_file_count`, `skipped_rule_count`, `skipped_test_count`,
 //!   `executed_test_count`, `expected_test_count`).
-//! - Contract 1 uniform 5-state `tool_ledger` validation (`PASS`, `FAIL`,
-//!   `NOT_INSTALLED`, `UNSUPPORTED_ENV`, `NOT_RUN`), surfacing non-PASS entries
-//!   in `Evidence.detail`.
-//! - Optional provenance (`git_commit`, `git_tree`, `timestamp`) for freshness
-//!   enforcement in `fresh.rs`.
+//! - 5-state `tool_ledger` validation (`PASS`, `FAIL`, `NOT_INSTALLED`,
+//!   `UNSUPPORTED_ENV`, `NOT_RUN`), surfacing non-PASS entries in
+//!   `Evidence.detail`.
+//! - Optional provenance (`git_commit`, `git_tree`, `timestamp`).
+//!
+//! An unsigned JSON file written by a caller proves nothing on its own:
+//! failures still refute a claim (`State::Fail`), while passing counts never
+//! produce `State::Pass` (they return `State::Inconclusive` so the claim stays
+//! `unverified` unless backed by an independent Trammel, Chisel, or Probatio
+//! receipt or a detached OpenSSH signature).
 
 use crate::claim;
 use crate::fsx;
@@ -319,8 +324,11 @@ fn evaluate_doc(pointer: &str, rel: &str, want_gate: Option<&str>, doc: &Value) 
             }
             evidence(
                 pointer,
-                State::Pass,
-                format!("{}{non_pass_tail}", parts.join(", ")),
+                State::Inconclusive,
+                format!(
+                    "{}{non_pass_tail}; self-authored attestation is not independent proof (attach a Trammel, Chisel, or Probatio receipt or a detached OpenSSH signature)",
+                    parts.join(", ")
+                ),
             )
         }
     };

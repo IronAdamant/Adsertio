@@ -4,8 +4,9 @@
 mod common;
 use common::*;
 
-/// The `tools` array of `tools/list`, as compact JSON.
-const TOOLS_BUDGET: usize = 4_000;
+/// The `tools` array of `tools/list`, as compact JSON (7 tools with every
+/// parameter described).
+const TOOLS_BUDGET: usize = 5_600;
 /// The `instructions` string of `initialize`.
 const INSTRUCTIONS_BUDGET: usize = 500;
 
@@ -74,11 +75,41 @@ fn tool_definitions_and_instructions_stay_within_budget() {
         "adsertio_claim",
         "adsertio_view",
         "adsertio_attach",
+        "adsertio_ingest_report",
         "adsertio_ls",
         "adsertio_doctor",
         "adsertio_guide",
     ] {
         assert!(tools.contains(&format!("\"name\":\"{name}\"")), "{name}");
     }
-    assert_eq!(tools.matches("\"name\":").count(), 6, "{tools}");
+    assert_eq!(tools.matches("\"name\":").count(), 7, "{tools}");
+    assert!(
+        tools.contains("tool:path#selector"),
+        "tool descriptions should include tool:path#selector: {tools}"
+    );
+    // Every parameter on every tool (and every nested ObjList item field) must carry a description.
+    for tool in adsertio::tools::TOOLS {
+        assert!(
+            !tool.description.trim().is_empty(),
+            "tool {} missing description",
+            tool.name
+        );
+        for p in tool.params {
+            assert!(
+                !p.doc.trim().is_empty(),
+                "tool {} param {} missing description",
+                tool.name,
+                p.name
+            );
+            for f in p.fields {
+                assert!(
+                    !f.doc.trim().is_empty(),
+                    "tool {} param {}.{} missing description",
+                    tool.name,
+                    p.name,
+                    f.name
+                );
+            }
+        }
+    }
 }

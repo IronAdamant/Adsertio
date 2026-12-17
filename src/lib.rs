@@ -14,6 +14,7 @@ pub mod fsx;
 pub mod groups;
 pub mod home;
 pub mod hook;
+pub mod ingest;
 pub mod json;
 pub mod lock;
 pub mod mcp;
@@ -30,6 +31,7 @@ pub mod tool;
 pub mod tools;
 pub mod trammel;
 pub mod trammel_idx;
+pub mod trust;
 pub mod verdict;
 
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
@@ -37,7 +39,7 @@ pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 pub static SERVER: mcp::Server = mcp::Server {
     name: "adsertio",
     version: VERSION,
-    instructions: "State a result so it can be checked, instead of being taken on your word: adsertio_claim (claims: [{summary, evidence}], one call; the first call creates the store). A pointer is tool:path#selector into Trammel, Chisel, Probatio, Relatum, Sigillum or attestation files. adsertio_attach adds pointers or finding_state; adsertio_view says verified, refuted or unverified. adsertio_guide explains rules; adsertio_doctor finds problems.",
+    instructions: "State checkable results with adsertio_claim (claims: [{summary, evidence}], first call creates store) or adsertio_ingest_report (from verified: lines). Evidence pointers use tool:path#selector (trammel, chisel, probatio, relatum, sigillum). adsertio_attach adds pointers or finding_state; adsertio_view computes verified, refuted or unverified; adsertio_guide explains rules; adsertio_doctor checks store health.",
     tools: tools::TOOLS,
     groups: tools::GROUPS,
     project: store::project_dir,

@@ -13,37 +13,37 @@ pub static TOOLS: &[Tool] = &[
     Tool {
         name: "adsertio_claim",
         group: "core",
-        description: "State a result so it can be checked. Pass claims: [{summary, evidence}] (first call creates store). Pointers: trammel, chisel, probatio, relatum, sigillum, attestation.",
+        description: "State a result so it can be checked. Pass claims: [{summary, evidence}] (first call creates store). Evidence uses tool:path#selector (trammel, chisel, probatio, relatum, sigillum, attestation).",
         read_only: false,
         params: &[
-            Param { name: "claims", kind: Kind::ObjList, required: false, doc: "Batch of claims. Not with single fields.", choices: &[], fields: CLAIM_FIELDS },
+            Param { name: "claims", kind: Kind::ObjList, required: false, doc: "Batch [{summary, evidence?, ...}]. Not with single fields.", choices: &[], fields: CLAIM_FIELDS },
             Param { name: "summary", kind: Kind::Str, required: false, doc: "One line, <=200 chars.", choices: &[], fields: &[] },
-            Param { name: "evidence", kind: Kind::StrList, required: false, doc: "", choices: &[], fields: &[] },
-            Param { name: "author", kind: Kind::Str, required: false, doc: "Slug. Default: agent.", choices: &[], fields: &[] },
-            Param { name: "body", kind: Kind::Str, required: false, doc: "", choices: &[], fields: &[] },
-            Param { name: "id", kind: Kind::Str, required: false, doc: "Slug.", choices: &[], fields: &[] },
-            Param { name: "tags", kind: Kind::StrList, required: false, doc: "Slugs.", choices: &[], fields: &[] },
-            Param { name: "severity", kind: Kind::Str, required: false, doc: "", choices: &["p0", "p1", "p2"], fields: &[] },
-            Param { name: "finding_state", kind: Kind::Str, required: false, doc: "", choices: &["open", "resolved", "partial", "regressed", "disproven"], fields: &[] },
+            Param { name: "evidence", kind: Kind::StrList, required: false, doc: "Pointers in tool:path#selector form (trammel, chisel, probatio, relatum, sigillum, attestation).", choices: &[], fields: &[] },
+            Param { name: "author", kind: Kind::Str, required: false, doc: "Author slug. Default: agent.", choices: &[], fields: &[] },
+            Param { name: "body", kind: Kind::Str, required: false, doc: "Optional detail text (<=20000 bytes).", choices: &[], fields: &[] },
+            Param { name: "id", kind: Kind::Str, required: false, doc: "Claim id slug; generated from summary if omitted.", choices: &[], fields: &[] },
+            Param { name: "tags", kind: Kind::StrList, required: false, doc: "Tag slugs for filtering.", choices: &[], fields: &[] },
+            Param { name: "severity", kind: Kind::Str, required: false, doc: "Finding severity: p0/p1 (blocking) or p2.", choices: &["p0", "p1", "p2"], fields: &[] },
+            Param { name: "finding_state", kind: Kind::Str, required: false, doc: "Finding state; p0/p1 disproven needs HEAD receipt or signature.", choices: &["open", "resolved", "partial", "regressed", "disproven"], fields: &[] },
         ],
         run: claim_add,
     },
     Tool {
         name: "adsertio_view",
         group: "core",
-        description: "Check claims: verified, refuted or unverified. Filter by id, author or tag; score gives tally; staged checks git write-tree. Omit limit for all.",
+        description: "Check claims: verified, refuted or unverified from disk evidence. Filter by id, author, tag or verdict; staged checks git write-tree; omit limit for all.",
         read_only: true,
         params: &[
-            Param { name: "id", kind: Kind::Str, required: false, doc: "", choices: &[], fields: &[] },
-            Param { name: "author", kind: Kind::Str, required: false, doc: "", choices: &[], fields: &[] },
-            Param { name: "tag", kind: Kind::Str, required: false, doc: "", choices: &[], fields: &[] },
-            Param { name: "score", kind: Kind::Bool, required: false, doc: "Tally only.", choices: &[], fields: &[] },
-            Param { name: "verdict", kind: Kind::Str, required: false, doc: "Not with states.", choices: &["verified", "refuted", "unverified"], fields: &[] },
-            Param { name: "states", kind: Kind::StrList, required: false, doc: "Not with verdict.", choices: &["verified", "refuted", "unverified"], fields: &[] },
-            Param { name: "compact", kind: Kind::Bool, required: false, doc: "Omit detail.", choices: &[], fields: &[] },
-            Param { name: "staged", kind: Kind::Bool, required: false, doc: "Check staged git tree.", choices: &[], fields: &[] },
-            Param { name: "limit", kind: Kind::UInt, required: false, doc: "", choices: &[], fields: &[] },
-            Param { name: "offset", kind: Kind::UInt, required: false, doc: "Prefer after.", choices: &[], fields: &[] },
+            Param { name: "id", kind: Kind::Str, required: false, doc: "Single claim id.", choices: &[], fields: &[] },
+            Param { name: "author", kind: Kind::Str, required: false, doc: "Filter by author slug.", choices: &[], fields: &[] },
+            Param { name: "tag", kind: Kind::Str, required: false, doc: "Filter by tag slug.", choices: &[], fields: &[] },
+            Param { name: "score", kind: Kind::Bool, required: false, doc: "Tally counts only.", choices: &[], fields: &[] },
+            Param { name: "verdict", kind: Kind::Str, required: false, doc: "Filter one verdict. Not with states.", choices: &["verified", "refuted", "unverified"], fields: &[] },
+            Param { name: "states", kind: Kind::StrList, required: false, doc: "Filter verdict list. Not with verdict.", choices: &["verified", "refuted", "unverified"], fields: &[] },
+            Param { name: "compact", kind: Kind::Bool, required: false, doc: "Omit pointer detail.", choices: &[], fields: &[] },
+            Param { name: "staged", kind: Kind::Bool, required: false, doc: "Check staged git write-tree.", choices: &[], fields: &[] },
+            Param { name: "limit", kind: Kind::UInt, required: false, doc: "Page size (1..500); omit for all.", choices: &[], fields: &[] },
+            Param { name: "offset", kind: Kind::UInt, required: false, doc: "Row offset (prefer after).", choices: &[], fields: &[] },
             Param { name: "after", kind: Kind::Str, required: false, doc: "next_after cursor.", choices: &[], fields: &[] },
         ],
         run: view,
@@ -51,31 +51,42 @@ pub static TOOLS: &[Tool] = &[
     Tool {
         name: "adsertio_attach",
         group: "core",
-        description: "Add evidence pointers or update finding_state on existing claims (batch via items). Any error writes nothing.",
+        description: "Add tool:path#selector evidence pointers or update finding_state on existing claims (batch via items). Any error writes nothing.",
         read_only: false,
         params: &[
-            Param { name: "items", kind: Kind::ObjList, required: false, doc: "Batch {id, evidence?, finding_state?}.", choices: &[], fields: ATTACH_FIELDS },
-            Param { name: "id", kind: Kind::Str, required: false, doc: "", choices: &[], fields: &[] },
-            Param { name: "evidence", kind: Kind::StrList, required: false, doc: "", choices: &[], fields: &[] },
-            Param { name: "finding_state", kind: Kind::Str, required: false, doc: "", choices: &["open", "resolved", "partial", "regressed", "disproven"], fields: &[] },
+            Param { name: "items", kind: Kind::ObjList, required: false, doc: "Batch [{id, evidence?, finding_state?}].", choices: &[], fields: ATTACH_FIELDS },
+            Param { name: "id", kind: Kind::Str, required: false, doc: "Claim id to update.", choices: &[], fields: &[] },
+            Param { name: "evidence", kind: Kind::StrList, required: false, doc: "Evidence pointers in tool:path#selector form.", choices: &[], fields: &[] },
+            Param { name: "finding_state", kind: Kind::Str, required: false, doc: "New finding state; p0/p1 disproven needs HEAD receipt or signature.", choices: &["open", "resolved", "partial", "regressed", "disproven"], fields: &[] },
         ],
         run: attach,
     },
     Tool {
+        name: "adsertio_ingest_report",
+        group: "core",
+        description: "Read verified: lines (optional | evidence: tool:path#selector) from a report file, create claims, check verifiable pointers now, leave others unverified. Creates store; idempotent.",
+        read_only: false,
+        params: &[
+            Param { name: "file", kind: Kind::Str, required: true, doc: "Report file path with verified: lines.", choices: &[], fields: &[] },
+            Param { name: "author", kind: Kind::Str, required: false, doc: "Author slug. Default: agent.", choices: &[], fields: &[] },
+        ],
+        run: ingest_report,
+    },
+    Tool {
         name: "adsertio_ls",
         group: "core",
-        description: "Claim ids, summaries and pointer counts. Cheap: reads no evidence.",
+        description: "List claim ids, summaries and pointer counts. Cheap: reads no evidence.",
         read_only: true,
         params: &[
-            Param { name: "limit", kind: Kind::UInt, required: false, doc: "", choices: &[], fields: &[] },
-            Param { name: "offset", kind: Kind::UInt, required: false, doc: "", choices: &[], fields: &[] },
+            Param { name: "limit", kind: Kind::UInt, required: false, doc: "Page size (1..500); omit for all.", choices: &[], fields: &[] },
+            Param { name: "offset", kind: Kind::UInt, required: false, doc: "Row offset.", choices: &[], fields: &[] },
         ],
         run: ls,
     },
     Tool {
         name: "adsertio_doctor",
         group: "core",
-        description: "Diagnose store, claims, git and evidence stores. Returns {ok, checks}.",
+        description: "Diagnose store, claims, git, signers file and evidence stores. Returns {ok, checks}.",
         read_only: false,
         params: &[
             Param { name: "fix", kind: Kind::Bool, required: false, doc: "Remove abandoned temp/old lock files.", choices: &[], fields: &[] },
@@ -85,7 +96,7 @@ pub static TOOLS: &[Tool] = &[
     Tool {
         name: "adsertio_guide",
         group: "core",
-        description: "Verdict rules, pointer shapes, findings, staged mode, paging.",
+        description: "Verdict rules, tool:path#selector pointer shapes, findings, staged mode, paging.",
         read_only: true,
         params: &[],
         run: guide,
@@ -99,7 +110,7 @@ const CLAIM_FIELDS: &[Param] = &[
         name: "summary",
         kind: Kind::Str,
         required: true,
-        doc: "",
+        doc: "One-line statement, <=200 chars.",
         choices: &[],
         fields: &[],
     },
@@ -107,7 +118,7 @@ const CLAIM_FIELDS: &[Param] = &[
         name: "evidence",
         kind: Kind::StrList,
         required: false,
-        doc: "",
+        doc: "Evidence pointers in tool:path#selector form.",
         choices: &[],
         fields: &[],
     },
@@ -115,7 +126,7 @@ const CLAIM_FIELDS: &[Param] = &[
         name: "author",
         kind: Kind::Str,
         required: false,
-        doc: "",
+        doc: "Author slug. Default: agent.",
         choices: &[],
         fields: &[],
     },
@@ -123,7 +134,7 @@ const CLAIM_FIELDS: &[Param] = &[
         name: "body",
         kind: Kind::Str,
         required: false,
-        doc: "",
+        doc: "Optional detail text (<=20000 bytes).",
         choices: &[],
         fields: &[],
     },
@@ -131,7 +142,7 @@ const CLAIM_FIELDS: &[Param] = &[
         name: "id",
         kind: Kind::Str,
         required: false,
-        doc: "",
+        doc: "Optional claim id slug.",
         choices: &[],
         fields: &[],
     },
@@ -139,7 +150,7 @@ const CLAIM_FIELDS: &[Param] = &[
         name: "tags",
         kind: Kind::StrList,
         required: false,
-        doc: "",
+        doc: "Tag slugs for filtering.",
         choices: &[],
         fields: &[],
     },
@@ -147,16 +158,16 @@ const CLAIM_FIELDS: &[Param] = &[
         name: "severity",
         kind: Kind::Str,
         required: false,
-        doc: "",
-        choices: &[],
+        doc: "Finding severity: p0, p1, or p2.",
+        choices: &["p0", "p1", "p2"],
         fields: &[],
     },
     Param {
         name: "finding_state",
         kind: Kind::Str,
         required: false,
-        doc: "",
-        choices: &[],
+        doc: "Finding state: open, resolved, partial, regressed, or disproven.",
+        choices: &["open", "resolved", "partial", "regressed", "disproven"],
         fields: &[],
     },
 ];
@@ -168,7 +179,7 @@ const ATTACH_FIELDS: &[Param] = &[
         name: "id",
         kind: Kind::Str,
         required: true,
-        doc: "",
+        doc: "Existing claim id to update.",
         choices: &[],
         fields: &[],
     },
@@ -176,7 +187,7 @@ const ATTACH_FIELDS: &[Param] = &[
         name: "evidence",
         kind: Kind::StrList,
         required: false,
-        doc: "",
+        doc: "Evidence pointers to add in tool:path#selector form.",
         choices: &[],
         fields: &[],
     },
@@ -184,8 +195,8 @@ const ATTACH_FIELDS: &[Param] = &[
         name: "finding_state",
         kind: Kind::Str,
         required: false,
-        doc: "",
-        choices: &[],
+        doc: "New finding state: open, resolved, partial, regressed, or disproven.",
+        choices: &["open", "resolved", "partial", "regressed", "disproven"],
         fields: &[],
     },
 ];
@@ -1023,6 +1034,12 @@ fn json_escape(text: &str) -> String {
     out
 }
 
+fn ingest_report(a: &Args) -> Result<Value, String> {
+    let file = a.str("file").ok_or("missing required argument: file")?;
+    let res = crate::ingest::ingest_file(file, a.str("author"))?;
+    Ok(res.to_value())
+}
+
 fn doctor(a: &Args) -> Result<Value, String> {
     Ok(crate::doctor::run(a.bool("fix") == Some(true)))
 }
@@ -1117,11 +1134,22 @@ pub fn claim_problems(store: &Store, clean: bool, evidence: bool) -> Result<Find
         warnings.extend(claim::extra_warnings(claim));
         if claim.drifted {
             drifted.push(claim.id.clone());
+            let why = if claim.stamp.is_none() {
+                "missing stamp"
+            } else {
+                "stamp mismatch"
+            };
             warnings.push(format!(
-                "claim {}: drifted (edited outside adsertio; stamp mismatch)",
+                "claim {}: drifted (edited outside adsertio; {why})",
                 claim.id
             ));
         }
+    }
+    if crate::trust::legacy_project_signers_exists(&store.project) {
+        let signers = crate::trust::signers_file();
+        warnings.push(crate::trust::legacy_project_signers_note(
+            signers.as_deref(),
+        ));
     }
     if evidence {
         let project = store.project.clone();
@@ -1195,19 +1223,19 @@ fn guide(_a: &Args) -> Result<Value, String> {
         (
             "sigillum",
             Value::str(
-                "sigillum:file:<manifest>@<stamp>[#strict] checks the manifest stamp and every listed file (#strict fails on unlisted files); sigillum:<file>@<stamp> checks one file; sigillum:<target>#sig:<sig>[@<signers>] verifies a detached OpenSSH signature (default signers .agent/allowed_signers).",
+                "sigillum:file:<manifest>@<stamp>[#strict] checks the manifest stamp and every listed file (#strict fails on unlisted files); sigillum:<file>@<stamp> checks one file; sigillum:<target>#sig:<sig> verifies a detached OpenSSH signature against your signers file (~/.config/sigillum/allowed_signers) using the system ssh-keygen binary.",
             ),
         ),
         (
             "attestation",
             Value::str(
-                "attestation:<json>[#<gate>] checks exit_code == 0, denominator honesty (scanned_file_count > 0, executed_test_count >= expected_test_count, skipped == 0), and the 5-state tool_ledger (PASS, FAIL, NOT_INSTALLED, UNSUPPORTED_ENV, NOT_RUN).",
+                "attestation:<json>[#<gate>] checks exit_code == 0, file and test counts (scanned_file_count > 0, executed_test_count >= expected_test_count, skipped == 0), and the 5-state tool_ledger (PASS, FAIL, NOT_INSTALLED, UNSUPPORTED_ENV, NOT_RUN). A failing attestation refutes a claim; an unsigned self-authored attestation never verifies a claim or unlocks disproven.",
             ),
         ),
         (
             "findings",
             Value::str(
-                "Findings use severity (p0, p1, p2) and finding_state (open, resolved, partial, regressed, disproven). PA-01: blocking p0/p1 findings cannot be marked disproven without a fresh passing mechanical probe (trammel, chisel, probatio, attestation) or an independent detached sigillum signature verified against .agent/allowed_signers (principal != author; custom @signers overrides do not grant PA-01 authority). PA-05: regressed refutes; open/partial cap at unverified.",
+                "Findings use severity (p0, p1, p2) and finding_state (open, resolved, partial, regressed, disproven). Blocking p0/p1 findings cannot be marked disproven without a fresh passing receipt (trammel, chisel, or probatio tied to HEAD) or an independent detached OpenSSH signature verified against your signers file (principal != author). A regressed finding refutes the claim; open and partial findings stay unverified.",
             ),
         ),
         (

@@ -88,8 +88,8 @@ fn evidence(pointer: &str, state: State, detail: impl Into<String>) -> Evidence 
     }
 }
 
-/// Extract optional Contract 3 provenance (`git_commit`, `git_tree`,
-/// `timestamp`) from `<rel>/run.json`. Legacy `run.json` files omitting these
+/// Extract optional run provenance (`git_commit`, `git_tree`,
+/// `timestamp`) from `<rel>/run.json`. Older `run.json` files omitting these
 /// keys leave `commits`/`trees`/`at` empty for backwards compatibility.
 fn attach_run_provenance(run: &Value, ev: &mut Evidence) {
     let (at, at_bad) = crate::fresh::read_time(run.get("timestamp"));
@@ -127,17 +127,12 @@ fn resolve(project: &Path, rel: &str) -> Result<PathBuf, ReadError> {
     }
 }
 
-fn file_instead_of_folder(project: &Path, pointer: &str, rel: &str) -> Evidence {
-    match read::read_json(project, rel, "probatio") {
-        Err(ReadError::Unreadable(text)) if text.contains("SQLite") => {
-            evidence(pointer, State::Unreadable, text)
-        }
-        _ => evidence(
-            pointer,
-            State::Unreadable,
-            "probatio pointers name the run's output folder",
-        ),
-    }
+fn file_instead_of_folder(_project: &Path, pointer: &str, _rel: &str) -> Evidence {
+    evidence(
+        pointer,
+        State::Unreadable,
+        "probatio pointers name the run's output folder",
+    )
 }
 
 fn whole_run(project: &Path, pointer: &str, rel: &str, out_dir: &Path) -> Evidence {

@@ -32,8 +32,9 @@ The verdict is **never saved to disk**. It is recalculated on the spot every tim
 ### Everyday examples
 
 - **Honest task hand-backs:** A builder finishes a feature and records its claims in one call. When the reviewer opens the branch, Adsertio immediately confirms whether the tests actually passed on the exact code in `HEAD` (or currently staged for commit).
-- **No hand-waving critical findings:** If a reviewer logs a blocking (`p0` or `p1`) defect, an assistant cannot dismiss it as "disproven" with prose alone. Adsertio refuses the dismissal unless a fresh mechanical test/probe passes or a separate, trusted signer signs off against the project's canonical `.agent/allowed_signers` file.
-- **Tracking Round-2 review fixes:** Findings track their real remediation state (`open`, `partial`, `resolved`, `regressed`, `disproven`), so a partially fixed or regressed issue never sneaks through as "verified".
+- **No hand-waving critical findings:** If a reviewer logs a blocking (`p0` or `p1`) defect, an assistant cannot dismiss it as "disproven" with prose or a self-authored JSON file. Adsertio refuses the dismissal unless a fresh Trammel, Chisel, or Probatio receipt tied to `HEAD` passes, or a separate trusted signer signs off against your signers file (`~/.config/sigillum/allowed_signers`).
+- **Ingesting hand-back reports:** `adsertio ingest-report --file <report> --author <agent>` (or MCP `adsertio_ingest_report`) reads `verified:` lines from a report, turns each into a claim, checks verifiable pointers immediately, and leaves everything else unverified.
+- **Tracking review fixes:** Findings track their real remediation state (`open`, `partial`, `resolved`, `regressed`, `disproven`), so a partially fixed or regressed issue never sneaks through as "verified".
 - **Surviving chat compaction:** A lightweight session hook shows the assistant every still-open or refuted claim at startup and after compaction so it never repeats outdated verdicts from memory.
 
 ### Key benefits -- and strict boundaries
@@ -55,36 +56,39 @@ Adsertio (`v1.7.0`) is a single std-only Rust crate (`Cargo.toml` has empty `[de
 
 The only external programs Adsertio invokes are:
 - `git` (always with `--no-optional-locks`): `git rev-parse HEAD HEAD^{tree}`, `git diff-tree`, and `git write-tree` (for `--staged`).
-- `sigillum verify-sig` (respecting `SIGILLUM_BIN`) with `ssh-keygen -Y` fallback exclusively when evaluating detached OpenSSH `sigillum:<target>#sig:...` pointers.
+- The operating system's `ssh-keygen` binary by absolute path with a cleared environment (plus `SystemRoot` and `ProgramData` derived from the system directory on Windows), exclusively when evaluating detached OpenSSH `sigillum:<target>#sig:<sig>` pointers.
 
 `SPEC.md` defines the exact storage and protocol format; [AGENTS.md](AGENTS.md) is the complete agent contract, module map, and invariant list.
 
-### What's New in Section 2 (`v1.7.0`)
+### Verification, Findings & Report Ingestion
 
-1. **`sigillum:` evidence adapter (`src/sigillum_ev.rs`) & frozen `src/sigillum_core.rs`:**
+1. **Report ingestion (`src/ingest.rs`):**
+   - `adsertio ingest-report --file <path> [--author <agent>] [--json]` and MCP `adsertio_ingest_report` parse `verified: <statement> [| evidence: <pointer>]` lines (any case, optional list marker), create the store on first use, attach valid pointers and check them immediately, leave missing or non-pointer evidence unverified, and skip already-ingested lines on re-run.
+2. **`sigillum:` evidence adapter (`src/sigillum_ev.rs`, `src/trust.rs`) & frozen `src/sigillum_core.rs`:**
    - `sigillum:<file>@<stamp>`: verifies one project-relative file against a `sha256-c1:` or `sha256:` stamp via the embedded verbatim copy of Sigillum's core (`tests/sigillum_copy.rs` verifies its stamp and conformance vectors).
    - `sigillum:file:<manifest>@<stamp>[#strict]`: verifies the manifest stamp, checks every format-1 `<stamp>  <path>` entry on disk, and with `#strict` fails closed if unlisted regular files exist under the project root.
-   - `sigillum:<target>#sig:<sig>[@<signers>]`: verifies a detached OpenSSH signature over `sha256-c1` canonical bytes via `sigillum verify-sig` (or `ssh-keygen -Y` fallback), refusing symlinks along every path component and failing closed if verification fails or tools are unavailable.
-2. **Generic `attestation:` JSON adapter (`src/attestation.rs`):**
-   - `attestation:<path>[#<gate>]`: validates a JSON attestation object (`<= 64 MiB`), optional top-level `"gate"` selector, denominator honesty (`exit_code`, `scanned_file_count`, `skipped_file_count`, `skipped_rule_count`, `skipped_test_count`, `executed_test_count`, `expected_test_count`), Contract 1 uniform 5-state `tool_ledger` (`PASS`, `FAIL`, `NOT_INSTALLED`, `UNSUPPORTED_ENV`, `NOT_RUN`), and optional provenance (`git_commit`, `git_tree`, `timestamp`) for freshness checks.
-3. **PA-01 Trust-Anchor Lock (`src/verdict.rs`, `src/sigillum_ev.rs`):**
+   - `sigillum:<target>#sig:<sig>`: verifies a detached OpenSSH signature over `sha256-c1` canonical bytes against the account's shared signers file (`<os-home>/.config/sigillum/allowed_signers`, ignoring `HOME`/`USERPROFILE`, refusing symlinks and per-project `@<signers>` overrides) using the system's `ssh-keygen` binary by absolute path (never `PATH`, never `SIGILLUM_BIN`, stripping `\\?\` on Windows). Fails closed if verification fails, the signers file is missing/unusable, or `ssh-keygen` cannot run.
+3. **Self-authored `attestation:` JSON files (`src/attestation.rs`):**
+   - `attestation:<path>[#<gate>]`: validates a JSON attestation object (`<= 64 MiB`), optional `"gate"` selector, file and test counts (`exit_code`, `scanned_file_count`, `skipped_file_count`, `skipped_rule_count`, `skipped_test_count`, `executed_test_count`, `expected_test_count`), and 5-state `tool_ledger` (`PASS`, `FAIL`, `NOT_INSTALLED`, `UNSUPPORTED_ENV`, `NOT_RUN`). Failures still refute a claim (`fail`), while an unsigned self-authored JSON file never produces `pass` (`inconclusive`, leaving the claim `unverified`).
+4. **Blocking finding disproof lock (`src/verdict.rs`, `src/trust.rs`):**
    - Claims accept optional `severity` (`p0` | `p1` | `p2`) and `finding_state` (`open` | `resolved` | `partial` | `regressed` | `disproven`).
-   - Blocking findings (`p0`/`p1`) cannot enter `finding_state: disproven` (refused at write-time in `claim`/`attach`, and downgraded at view-time to `verdict: refuted`, `finding_state: open` if tampered on disk) without either:
-     - a fresh passing mechanical probe (`trammel:`, `chisel:`, `probatio:`, or `attestation:`), OR
-     - a fresh passing detached `sigillum:` signature verified strictly against the project's canonical `.agent/allowed_signers` trust anchor (no custom `@<signers>` override, no symlinks) whose verified signer `principal` differs from `claim.author`.
-   - A `relatum:` note alone never grants disproof authority.
-4. **PA-05 Round-2 Finding States (`src/verdict.rs`):**
-   - `finding_state: regressed` forces `verdict: refuted` (`PA-05: finding regressed`).
+   - Blocking findings (`p0`/`p1`) cannot enter `finding_state: disproven` (refused at write-time in `claim`/`attach`, and downgraded at view-time to `verdict: refuted`, `finding_state: open` if edited on disk) without either:
+     - a fresh passing receipt from `trammel:`, `chisel:`, or `probatio:` carrying a git commit or tree matched against `HEAD`, OR
+     - a fresh passing detached `sigillum:` signature verified against your signers file (`<os-home>/.config/sigillum/allowed_signers`) whose verified signer `principal` differs from `claim.author`.
+   - Self-authored `attestation:` JSON files, `relatum:` notes, and file hashes alone never unlock `disproven`.
+   - Limits: an agent with a shell can still write a file itself or run another program; the lock covers what the installed Adsertio tool does regardless of arguments, environment variables, and store contents. Protecting `<os-home>/.config/sigillum/` from agent writes is enforced by the host harness's protected-files gate.
+5. **Finding remediation states (`src/verdict.rs`):**
+   - `finding_state: regressed` forces `verdict: refuted` (`finding regressed`).
    - `finding_state: open` or `partial` prevents a finding from reading `verified` (downgraded to `unverified`).
    - `adsertio attach` / `adsertio_attach` can update `finding_state` (single or batch `items`) alongside or without adding new pointers.
-5. **Pre-commit `--staged` / `staged: true` freshness mode (`src/fresh.rs`):**
-   - `adsertio view --staged` (MCP `adsertio_view {staged: true}`) verifies every passing evidence item's recorded git tree against the staged index tree (`git --no-optional-locks write-tree`), permitting tool-state-only diffs (`.adsertio/`, `.chisel/`, `.trammel/`, `.probatio/`). Evidence lacking a recorded tree becomes `stale`.
-6. **Probatio `run.json` provenance freshness (`src/probatio.rs`):**
-   - Reads Contract 3 provenance (`git_commit`, `git_tree`, `timestamp`) from Probatio 0.13.0+ `run.json` so mutation runs participate in commit, tree, and `--staged` freshness checks (legacy `run.json` files without provenance remain backwards compatible).
-7. **Sigillum WIRING Rule 5 claim stamps & forward-compatible frontmatter (`src/claim.rs`):**
-   - Written claims include `stamp: sha256-c1:...` covering the canonical claim minus the `stamp:` line. Manual tampering sets `drifted: true` in `view`.
+6. **Pre-commit `--staged` / `staged: true` freshness mode (`src/fresh.rs`):**
+   - `adsertio view --staged` (MCP `adsertio_view {staged: true}`) verifies every passing evidence item's recorded git tree against the staged index tree (`git --no-optional-locks write-tree`), permitting tool-state-only diffs (`.adsertio/`, `.chisel/`, `.trammel/`, `.probatio/`, `.libellus/`, `.swarmnotes/`). Evidence lacking a recorded tree becomes `stale`.
+7. **Probatio `run.json` provenance freshness (`src/probatio.rs`):**
+   - Reads optional provenance (`git_commit`, `git_tree`, `timestamp`) from Probatio 0.13.0+ `run.json` so mutation runs participate in commit, tree, and `--staged` freshness checks (older `run.json` files without provenance remain compatible for non-blocking claims).
+8. **Claim stamps & forward-compatible frontmatter (`src/claim.rs`):**
+   - Written claims include `stamp: sha256-c1:...` covering the canonical claim minus the `stamp:` line. Manual edits or deleting the `stamp:` line set `drifted: true` in `view`, `ls`, and `check`.
    - Unknown frontmatter keys written by newer versions are preserved verbatim in original file order on rewrite with warnings instead of failing or dropping fields.
-8. **Antigravity (AGY) hook & wrapper support (`src/hook.rs`):**
+9. **Antigravity (AGY) hook & wrapper support (`src/hook.rs`):**
    - `adsertio hook --host agy` prints a `SessionStart` JSON snippet for `.agents/hooks.json` (or `~/.gemini/config/hooks.json`), and `adsertio view --wrap agy` emits AGY's native hook wrapper JSON.
 
 ### Install
@@ -180,8 +184,8 @@ A pointer is `tool:path[#selector]`. Full grammar is in [SPEC.md](SPEC.md) and `
 | `relatum:.swarmnotes#<note-id>` | note exists, frontmatter valid, status `active` (`superseded` fails; `draft` is `inconclusive`) |
 | `sigillum:<file>@<stamp>` | regular file (no symlinks) matches `sha256-c1:` or `sha256:` stamp |
 | `sigillum:file:<manifest>@<stamp>[#strict]` | manifest stamp + every listed file matches (`#strict` fails closed on unlisted files) |
-| `sigillum:<target>#sig:<sig>[@<signers>]` | detached OpenSSH signature verifies over `sha256-c1` canonical bytes |
-| `attestation:<json-path>[#<gate>]` | JSON gate passes with honest denominators (`exit_code == 0`, no zero-test/unexpected-skip failure) and valid 5-state `tool_ledger` |
+| `sigillum:<target>#sig:<sig>` | detached OpenSSH signature verifies over `sha256-c1` canonical bytes against your signers file (`~/.config/sigillum/allowed_signers`) |
+| `attestation:<json-path>[#<gate>]` | never (`fail` if counts/exit/ledger fail; otherwise `inconclusive` because a self-authored JSON file is not independent proof) |
 
 Note: a `probatio mutate diff` run is always `inconclusive` as a whole-run pointer because diff runs do not record the full planned mutant set; point at `#mutant:<id>` or use `mutate generate` + `mutate run`.
 
@@ -200,11 +204,11 @@ Note: a `probatio mutate diff` run is always `inconclusive` as a whole-run point
 | `fail` | Evidence refutes the claim. |
 | `missing` | File, record, or step verification does not exist yet. |
 | `stale` | Passed earlier or on another commit/tree (or missing tree under `--staged`). |
-| `inconclusive` | Valid read, neither pass nor fail (e.g. Relatum draft, incomplete/diff Probatio run). |
-| `unreadable` | Unsafe path, oversized, non-UTF-8, SQLite legacy file, or damaged format. |
+| `inconclusive` | Valid read, neither pass nor fail (e.g. Relatum draft, incomplete/diff Probatio run, unsigned self-authored attestation). |
+| `unreadable` | Unsafe path, oversized, non-UTF-8, or damaged format. |
 | `no_adapter` | Recognised but intentionally not read (Chisel worktree overlays or individual shards). |
 
-Only `pass` counts toward `verified`, and only `fail` refutes (plus PA-01 / PA-05 finding rules).
+Only `pass` counts toward `verified`, and only `fail` refutes (plus finding state rules).
 
 ### Paging & Filtering
 
@@ -229,13 +233,14 @@ Direct registration (omit if fronted by [Mem-Harness](https://github.com/IronAda
 | Tool | Role |
 | --- | --- |
 | `adsertio_claim` | Record single or batch (`claims`, up to 50) claims/findings (`severity`, `finding_state`). Creates store on first write. |
-| `adsertio_attach` | Add pointers or update `finding_state` on existing claims (batch via `items`). Atomic per claim under OS file lock. |
+| `adsertio_attach` | Add `tool:path#selector` pointers or update `finding_state` on existing claims (batch via `items`). Atomic per claim under OS file lock. |
+| `adsertio_ingest_report` | Parse `verified:` lines from a report file into claims, check verifiable pointers now, leave others unverified. Creates store; idempotent. |
 | `adsertio_view` | Recompute verdicts (`id`, `author`, `tag`, `score`, `verdict`, `states`, `compact`, `staged`, paging). Read-only. |
 | `adsertio_ls` | Cheap listing of claim ids, summaries, and pointer counts without reading evidence. Read-only. |
-| `adsertio_doctor` | Diagnose store, claims, git, evidence stores, and optional `fix: true` for stale temp/1.3 lock cleanup. |
-| `adsertio_guide` | Verdict rules, pointer shapes, findings, staged mode, paging, and post-compaction guidance. Read-only. |
+| `adsertio_doctor` | Diagnose store, claims, git, signers file, evidence stores, and optional `fix: true` for stale temp/1.3 lock cleanup. |
+| `adsertio_guide` | Verdict rules, `tool:path#selector` pointer shapes, findings, staged mode, paging, and post-compaction guidance. Read-only. |
 
-Tool budget invariant (`tests/tool_budget.rs`): the compact `tools` array stays `<= 4,000` bytes and `initialize` `instructions` stay `< 500` bytes across all 6 tools.
+Tool budget invariant (`tests/tool_budget.rs`): the compact `tools` array stays `<= 5,600` bytes and `initialize` `instructions` stay `< 500` bytes across all 7 tools with every parameter described.
 
 The single tool group `core` is always on; optional `AGENTS.md` `agent-tools` snippet (see [AGENTS.snippet.md](AGENTS.snippet.md)):
 

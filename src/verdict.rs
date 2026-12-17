@@ -1,9 +1,7 @@
 //! Turning evidence pointers into a verdict.
 //!
-//! Each pointer is resolved inside the project. A SQLite file is unreadable
-//! (the live stores are JSON; the old databases are for that tool's migrate
-//! command). A readable file this version does not interpret yet is
-//! `NoAdapter`, which never counts as proof.
+//! Each pointer is resolved inside the project. A readable file this version
+//! does not interpret yet is `NoAdapter`, which never counts as proof.
 
 use crate::claim::{self, Claim};
 use crate::fsx;
@@ -65,9 +63,9 @@ pub struct Evidence {
     pub malformed: bool,
     /// Verified signer principal for a detached `sigillum:` signature.
     pub principal: Option<String>,
-    /// True only when a detached `sigillum:` signature verified strictly
-    /// against the project's canonical `.agent/allowed_signers` trust anchor
-    /// (no custom `@<signers>` override and no symlinks).
+    /// True only when a detached `sigillum:` signature verified against the
+    /// user's shared signers file (no per-project `@<signers>` override and no
+    /// symlinks).
     pub canonical_signers: bool,
 }
 
@@ -101,6 +99,17 @@ pub fn combine(states: &[State]) -> Verdict {
 }
 
 pub fn read_evidence(project: &Path, pointer: &str) -> Evidence {
+    read_evidence_with(project, pointer, None, None)
+}
+
+/// Evaluate one evidence pointer, optionally passing a test signers file and
+/// `ssh-keygen` verifier for detached `sigillum:` pointers.
+pub fn read_evidence_with(
+    project: &Path,
+    pointer: &str,
+    signers: Option<&Path>,
+    verifier: Option<&Path>,
+) -> Evidence {
     let mk = |state, detail: String| Evidence {
         pointer: pointer.to_string(),
         state,
@@ -129,7 +138,7 @@ pub fn read_evidence(project: &Path, pointer: &str) -> Evidence {
         return crate::relatum::evaluate(project, pointer);
     }
     if tool == "sigillum" {
-        return crate::sigillum_ev::evaluate(project, pointer);
+        return crate::sigillum_ev::evaluate_with(project, pointer, signers, verifier);
     }
     if tool == "attestation" {
         return crate::attestation::evaluate(project, pointer);
@@ -165,9 +174,6 @@ pub fn read_evidence(project: &Path, pointer: &str) -> Evidence {
             read::size_detail(path, bytes.len() as u64, MAX_EVIDENCE_BYTES),
         );
     }
-    if read::is_sqlite(&bytes) {
-        return mk(State::Unreadable, read::sqlite_message(tool));
-    }
     if std::str::from_utf8(&bytes).is_err() {
         return mk(State::Unreadable, format!("{path} is not valid UTF-8"));
     }
@@ -180,18 +186,18 @@ pub fn read_evidence(project: &Path, pointer: &str) -> Evidence {
     )
 }
 
-pub const PA01_REASON: &str = "PA-01 violation: blocking p0/p1 finding cannot be disproven without a fresh passing mechanical probe (trammel, chisel, probatio, or attestation) or an independent detached sigillum signature verified against .agent/allowed_signers (principal != author)";
+pub const DISPROOF_REASON: &str = "blocking p0/p1 finding cannot be marked disproven without a fresh passing receipt (trammel, chisel, or probatio tied to HEAD) or an independent detached OpenSSH signature verified against your signers file (principal != author)";
 
-/// True when `evidence` (already evaluated and freshness-checked) carries
-/// PA-01 disproof authority for a blocking (`p0`/`p1`) finding:
-/// 1. A fresh `State::Pass` mechanical probe (`trammel:`, `chisel:`,
-///    `probatio:`, or `attestation:`), OR
-/// 2. A fresh `State::Pass` detached `sigillum:` signature verified strictly
-///    against the project's canonical `.agent/allowed_signers` trust anchor
-///    (no custom `@<signers>` override) whose verified signer `principal`
-///    differs from `claim.author`.
+/// True when `evidence` (already evaluated and freshness-checked against HEAD)
+/// carries independent disproof authority for a blocking (`p0`/`p1`) finding:
+/// 1. A fresh `State::Pass` receipt from `trammel:`, `chisel:`, or `probatio:`
+///    carrying a git commit or tree that matched HEAD during freshness checking, OR
+/// 2. A fresh `State::Pass` detached `sigillum:` signature verified against
+///    the account's signers file (no `@<signers>` override, no symlinks) whose
+///    verified signer `principal` differs from `claim.author`.
 ///
-/// A `relatum:` note alone never unlocks `disproven`.
+/// Self-authored `attestation:` JSON files, `relatum:` notes, and file hashes
+/// never unlock `disproven`.
 pub fn has_disproof_authority(claim: &Claim, evidence: &[Evidence]) -> bool {
     evidence.iter().any(|ev| {
         if ev.state != State::Pass {
@@ -199,15 +205,14 @@ pub fn has_disproof_authority(claim: &Claim, evidence: &[Evidence]) -> bool {
         }
         let (tool, path, sel) = crate::selector::split(&ev.pointer);
         match tool {
-            "trammel" | "chisel" | "probatio" | "attestation" => true,
+            "trammel" | "chisel" | "probatio" => {
+                !ev.commits.is_empty() || ev.trees.iter().any(Option::is_some)
+            }
             "sigillum" => {
                 ev.canonical_signers
                     && matches!(
                         crate::selector::sigillum(path, sel),
-                        Ok(crate::selector::Sigillum::DetachedSig { signers, .. })
-                            if signers
-                                .as_deref()
-                                .is_none_or(crate::sigillum_ev::is_canonical_signers_rel)
+                        Ok(crate::selector::Sigillum::DetachedSig { signers: None, .. })
                     )
                     && ev
                         .principal
@@ -219,8 +224,20 @@ pub fn has_disproof_authority(claim: &Claim, evidence: &[Evidence]) -> bool {
     })
 }
 
-/// Write-time PA-01 gate for `adsertio_claim` and `adsertio_attach`.
+/// Write-time gate for `adsertio_claim` and `adsertio_attach`: blocking
+/// `p0`/`p1` findings require independent evidence before entering `disproven`.
 pub fn check_disproof_authority(project: &Path, claim: &Claim) -> Result<(), String> {
+    check_disproof_authority_with(project, claim, None, None)
+}
+
+/// Library helper for [`check_disproof_authority`] accepting an explicit
+/// signers file and verifier (used by tests).
+pub fn check_disproof_authority_with(
+    project: &Path,
+    claim: &Claim,
+    signers: Option<&Path>,
+    verifier: Option<&Path>,
+) -> Result<(), String> {
     if !claim.is_blocking_finding() || claim.finding_state.as_deref() != Some("disproven") {
         return Ok(());
     }
@@ -228,7 +245,7 @@ pub fn check_disproof_authority(project: &Path, claim: &Claim) -> Result<(), Str
         let mut evidence: Vec<Evidence> = claim
             .evidence
             .iter()
-            .map(|p| read_evidence(project, p))
+            .map(|p| read_evidence_with(project, p, signers, verifier))
             .collect();
         for item in &mut evidence {
             crate::fresh::apply(project, &claim.created, item);
@@ -238,7 +255,7 @@ pub fn check_disproof_authority(project: &Path, claim: &Claim) -> Result<(), Str
     if ok {
         Ok(())
     } else {
-        Err(PA01_REASON.to_string())
+        Err(DISPROOF_REASON.to_string())
     }
 }
 
@@ -250,14 +267,26 @@ pub struct View {
 }
 
 pub fn view(project: &Path, claim: &Claim) -> View {
-    view_with_mode(project, claim, false)
+    view_with_trust(project, claim, false, None, None)
 }
 
 pub fn view_with_mode(project: &Path, claim: &Claim, staged: bool) -> View {
+    view_with_trust(project, claim, staged, None, None)
+}
+
+/// Library helper for [`view_with_mode`] accepting an explicit signers file
+/// and verifier (used by tests).
+pub fn view_with_trust(
+    project: &Path,
+    claim: &Claim,
+    staged: bool,
+    signers: Option<&Path>,
+    verifier: Option<&Path>,
+) -> View {
     let mut evidence: Vec<Evidence> = claim
         .evidence
         .iter()
-        .map(|p| read_evidence(project, p))
+        .map(|p| read_evidence_with(project, p, signers, verifier))
         .collect();
     for item in &mut evidence {
         crate::fresh::apply_with_mode(project, &claim.created, item, staged);
@@ -270,13 +299,13 @@ pub fn view_with_mode(project: &Path, claim: &Claim, staged: bool) -> View {
         if !has_disproof_authority(claim, &evidence) {
             verdict = Verdict::Refuted;
             finding_state = Some("open".to_string());
-            reason = Some(PA01_REASON.to_string());
+            reason = Some(DISPROOF_REASON.to_string());
         }
     } else if claim.is_finding() {
         match claim.finding_state.as_deref() {
             Some("regressed") => {
                 verdict = Verdict::Refuted;
-                reason = Some("PA-05: finding regressed".to_string());
+                reason = Some("finding regressed".to_string());
             }
             Some("open" | "partial") => {
                 if verdict == Verdict::Verified {
@@ -391,19 +420,10 @@ mod tests {
         assert_eq!(read_evidence(&d, "chisel:sub").state, State::Unreadable);
         assert_eq!(read_evidence(&d, "chisel:bad.bin").state, State::Unreadable);
         assert_eq!(read_evidence(&d, "jest:ok.json").state, State::Unreadable);
-        fs::write(d.join("old.db"), b"SQLite format 3\x00rest").unwrap();
-        let trammel = read_evidence(&d, "trammel:old.db");
+        fs::write(d.join("binary.dat"), [0xffu8, 0xfe, 0x00, 0x01]).unwrap();
+        let trammel = read_evidence(&d, "trammel:binary.dat#plan-1");
         assert_eq!(trammel.state, State::Unreadable);
-        assert!(
-            trammel.detail.contains("migrate") && trammel.detail.contains("trammel"),
-            "{}",
-            trammel.detail
-        );
-        let chisel = read_evidence(&d, "chisel:old.db");
-        assert!(
-            chisel.detail.contains("migrate") && chisel.detail.contains("chisel"),
-            "{}",
-            chisel.detail
-        );
+        let chisel = read_evidence(&d, "chisel:binary.dat#test:t1");
+        assert_eq!(chisel.state, State::Unreadable);
     }
 }

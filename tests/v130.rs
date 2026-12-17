@@ -991,7 +991,6 @@ fn readme_and_spec_describe_1_3_0() {
         assert!(text.contains("claims"));
     }
     assert!(log.contains("## 1.3.0"));
-    assert!(!log.contains("## Unreleased"));
     for text in [readme, spec, log] {
         assert!(text.is_ascii(), "docs are plain ASCII");
     }

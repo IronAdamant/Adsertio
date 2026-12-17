@@ -220,25 +220,19 @@ fn a_broken_compact_table_is_unreadable() {
 }
 
 #[test]
-fn sqlite_is_unreadable_and_names_migrate() {
-    let project = scratch("sqlite");
+fn non_json_binary_store_is_unreadable() {
+    let project = scratch("non-json-binary");
     fs::create_dir_all(project.join(".trammel")).unwrap();
     fs::create_dir_all(project.join(".chisel")).unwrap();
-    let header = b"SQLite format 3\x00rest of header";
-    fs::write(project.join(".trammel/store"), header).unwrap();
-    fs::write(project.join(".chisel/store"), header).unwrap();
+    let binary = b"SQLite format 3\x00rest of header";
+    fs::write(project.join(".trammel/store"), binary).unwrap();
+    fs::write(project.join(".chisel/store"), binary).unwrap();
     let trammel = adsertio::read::read_trammel(&project, ".trammel/store").unwrap_err();
-    assert!(
-        trammel.text().contains("migrate") && trammel.text().contains("trammel"),
-        "{}",
-        trammel.text()
-    );
+    assert!(!trammel.is_missing(), "{}", trammel.text());
+    assert!(!trammel.text().contains("migrate"), "{}", trammel.text());
     let chisel = adsertio::read::read_chisel(&project, ".chisel/store").unwrap_err();
-    assert!(
-        chisel.text().contains("migrate") && chisel.text().contains("chisel"),
-        "{}",
-        chisel.text()
-    );
+    assert!(!chisel.is_missing(), "{}", chisel.text());
+    assert!(!chisel.text().contains("migrate"), "{}", chisel.text());
 }
 
 #[test]

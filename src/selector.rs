@@ -77,7 +77,6 @@ pub const SHAPES: &[&str] = &[
     "sigillum:file:<manifest>@<stamp>#strict",
     "sigillum:<path>@<stamp>",
     "sigillum:<path>#sig:<sig>",
-    "sigillum:<path>#sig:<sig>@<signers>",
     "attestation:<json>",
     "attestation:<json>#<gate>",
 ];
@@ -88,7 +87,7 @@ fn expected(tool: &str) -> &'static str {
         "trammel" => "trammel:<store>#plan-<id>/step-<id>, #plan-<id>, #constraint-<id> or #failure-<id> (ids are numbers), such as trammel:.trammel/store#plan-1/step-2",
         "chisel" => "chisel:<store>#test:<test_id> or chisel:<store>#file:<path>, such as chisel:.chisel/store#test:tests/a.rs:t1",
         "probatio" => "probatio:<out-dir>, or with #survivors, #mutant:<id> or #ledger",
-        "sigillum" => "sigillum:file:<manifest>@<stamp>[#strict], sigillum:<file>@<stamp>, or sigillum:<target>#sig:<sig>[@<signers>]",
+        "sigillum" => "sigillum:file:<manifest>@<stamp>[#strict], sigillum:<file>@<stamp>, or sigillum:<target>#sig:<sig>",
         "attestation" => "attestation:<json-path> or attestation:<json-path>#<gate>",
         _ => "relatum:<store folder>#<note-id>",
     }
@@ -433,7 +432,6 @@ mod tests {
                 .replace("<manifest>", "deliverables.manifest")
                 .replace("<stamp>", sample_stamp)
                 .replace("<sig>", "src/a.rs.sig")
-                .replace("<signers>", ".agent/allowed_signers")
                 .replace("<json>", "reports/gate.json")
                 .replace("<gate>", "unit-tests");
             assert!(check(&real).is_ok(), "{real}: {:?}", check(&real));

@@ -7,7 +7,7 @@
 //! bad pointer, a forbidden `verdict` field, or a missing required field is an
 //! error naming the file. A damaged claim is never skipped. A well-formed
 //! unknown key written by a newer tool is kept verbatim and preserved on
-//! rewrite (Sigillum WIRING Rule 5).
+//! rewrite.
 
 use crate::fsx;
 use crate::sigillum_core::{hash, Scheme, Stamp};
@@ -257,7 +257,7 @@ impl Claim {
             || self.tags.iter().any(|t| t == "finding")
     }
 
-    /// True when PA-01 treats this claim as a blocking (`p0`/`p1`) finding:
+    /// True when this claim is a blocking (`p0`/`p1`) finding:
     /// `severity` is `"p0"` or `"p1"`, or `tags` contains `"finding"` AND
     /// (`"p0"` or `"p1"`).
     pub fn is_blocking_finding(&self) -> bool {
@@ -429,7 +429,7 @@ impl Claim {
                 let drifted = c1_stamp(&plain) != stored;
                 (Some(stored), drifted)
             }
-            _ => (None, false),
+            _ => (None, true),
         };
         let body = text[consumed.min(text.len())..]
             .trim_matches('\n')
@@ -638,8 +638,8 @@ mod tests {
         .is_err());
         assert!(Claim::parse("x", "---\nsummary: s\n").is_err());
 
-        // Rule 5: unknown well-formed frontmatter keys are preserved verbatim,
-        // and outside edits mark `drifted = true`.
+        // Unknown well-formed frontmatter keys are preserved verbatim,
+        // and outside edits (including removing `stamp:`) mark `drifted = true`.
         let with_extra = ok.replace("author: main", "author: main\nreviewed_by: critic-1");
         let parsed = Claim::parse("retry-passes", &with_extra).unwrap();
         assert!(parsed.drifted);

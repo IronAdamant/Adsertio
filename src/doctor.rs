@@ -107,6 +107,7 @@ pub fn run(fix: bool) -> Value {
     });
     checks.push(probatio_check(&project));
     checks.push(relatum_check(&project));
+    checks.push(signers_check(&project));
     checks.push(binaries_check());
     let ok = checks.iter().all(|c| c.ok);
     let mut out = vec![
@@ -457,9 +458,7 @@ fn store_file_check(project: &Path, tool: &'static str, rel: &str) -> Check {
     match evidence.state {
         State::Unreadable => {
             let detail = evidence.detail;
-            let fix = if detail.contains("SQLite") {
-                format!("Run {tool} migrate so {rel} is the JSON snapshot.")
-            } else if detail.contains("lock") {
+            let fix = if detail.contains("lock") {
                 format!("{tool} is writing its store; retry once it has finished.")
             } else {
                 format!("Let {tool} rewrite {rel} (run any {tool} command that saves it), or restore it from a backup. Adsertio never repairs another tool's store.")
@@ -660,6 +659,50 @@ fn find_notes(dir: &Path, prefix: &str, out: &mut Vec<String>) {
                 out.push(id);
             }
         }
+    }
+}
+
+fn signers_check(project: &Path) -> Check {
+    let (signers_path, state) = crate::trust::inspect_user_signers();
+    let verifier = crate::trust::system_ssh_keygen();
+    let legacy_note = if crate::trust::legacy_project_signers_exists(project) {
+        format!(
+            "; {}",
+            crate::trust::legacy_project_signers_note(signers_path.as_deref())
+        )
+    } else {
+        String::new()
+    };
+    let verifier_text = match &verifier {
+        Some(v) => format!("verifier {}", v.display()),
+        None => "system ssh-keygen not found".to_string(),
+    };
+    match state {
+        crate::trust::SignersState::Present => {
+            let path = signers_path
+                .as_ref()
+                .map(|p| p.display().to_string())
+                .unwrap_or_default();
+            Check::pass(
+                "signers",
+                format!("signers file {path} is present ({verifier_text}){legacy_note}"),
+            )
+        }
+        crate::trust::SignersState::Missing => {
+            let path = signers_path
+                .as_ref()
+                .map(|p| p.display().to_string())
+                .unwrap_or_else(|| "~/.config/sigillum/allowed_signers".to_string());
+            Check::pass(
+                "signers",
+                format!("signers file {path} is not present yet ({verifier_text}){legacy_note}"),
+            )
+        }
+        crate::trust::SignersState::Unusable(why) => Check::fail(
+            "signers",
+            format!("signers file is unusable: {why} ({verifier_text}){legacy_note}"),
+            "Make ~/.config/sigillum/allowed_signers a readable regular file (not a symbolic link) in OpenSSH allowed_signers format.",
+        ),
     }
 }
 

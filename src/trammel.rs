@@ -43,6 +43,7 @@ pub fn evaluate(project: &Path, pointer: &str) -> Evidence {
             if found.state == State::Pass {
                 found.at = stamp.at;
                 found.commits = stamp.commits;
+                found.trees = stamp.trees;
                 found.malformed = stamp.malformed;
             }
             found
@@ -72,6 +73,7 @@ fn judge(
     let bare = crate::trammel_idx::Stamp {
         at: None,
         commits: Vec::new(),
+        trees: Vec::new(),
         malformed: false,
     };
     match sel {
