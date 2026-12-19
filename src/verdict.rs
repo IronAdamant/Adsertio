@@ -329,10 +329,8 @@ pub fn view_with_trust(
                 verdict = Verdict::Refuted;
                 reason = Some("finding regressed".to_string());
             }
-            Some("open" | "partial") => {
-                if verdict == Verdict::Verified {
-                    verdict = Verdict::Unverified;
-                }
+            Some("open" | "partial") if verdict == Verdict::Verified => {
+                verdict = Verdict::Unverified;
             }
             _ => {}
         }
