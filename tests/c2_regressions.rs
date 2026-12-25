@@ -12,7 +12,9 @@ use adsertio::repo_id::repo_identity;
 use adsertio::store::Store;
 use adsertio::velum::stamp::{canonicalise, hash, Scheme};
 use adsertio::verdict::{read_evidence, read_evidence_with, State};
-use common::section2_helpers::{git, git_repo, keygen_bin, make_ssh_keypair, parse_view_first};
+#[cfg(windows)]
+use common::section2_helpers::parse_view_first;
+use common::section2_helpers::{git, git_repo, keygen_bin, make_ssh_keypair};
 use common::*;
 use std::fs;
 use std::path::{Path, PathBuf};
