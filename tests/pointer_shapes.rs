@@ -480,7 +480,7 @@ fn a_stored_bad_pointer_still_views_as_unreadable() {
         .collect();
     let refs: Vec<&str> = bad.iter().map(String::as_str).collect();
     write_claim(&dir, "old", &refs);
-    let (ok, text) = cli(&dir, &["view", "--id", "old"]);
+    let (ok, text) = cli(&dir, &["view", "--id", "old", "--verbose"]);
     assert!(ok, "{text}");
     let doc = adsertio::json::parse(&text).unwrap();
     let claim = &doc.get("claims").unwrap().as_array().unwrap()[0];

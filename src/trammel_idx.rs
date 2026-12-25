@@ -34,7 +34,7 @@ pub enum StepKind {
     /// The row is there and it has no `verification` yet.
     NotVerified,
     Bad,
-    Fail,
+    Fail(Option<String>),
     Pass,
 }
 
@@ -82,7 +82,7 @@ enum Rows<T> {
 enum StepRec {
     Absent,
     Bad,
-    Fail(Stamp),
+    Fail(Stamp, Option<String>),
     Pass(Stamp),
 }
 
@@ -221,7 +221,7 @@ fn take_steps(parser: &mut Parser<'_>, depth: usize) -> Result<Rows<StepData>, J
             match &raw.rec {
                 StepRec::Bad => agg.bad = true,
                 StepRec::Absent => agg.waiting += 1,
-                StepRec::Fail(stamp) => {
+                StepRec::Fail(stamp, _) => {
                     agg.failed += 1;
                     merge_stamp(&mut agg.stamp, stamp);
                 }
@@ -261,11 +261,15 @@ fn parse_step(parser: &mut Parser<'_>, depth: usize) -> Result<RawStep, JsonErro
     let rec = match ver {
         None => StepRec::Absent,
         Some(Ver::Bad) => StepRec::Bad,
-        Some(Ver::Object { pass, stamp }) => {
-            if pass {
+        Some(Ver::Object {
+            pass,
+            stamp,
+            host_err,
+        }) => {
+            if pass && host_err.is_none() {
                 StepRec::Pass(stamp)
             } else {
-                StepRec::Fail(stamp)
+                StepRec::Fail(stamp, host_err)
             }
         }
     };
@@ -274,7 +278,11 @@ fn parse_step(parser: &mut Parser<'_>, depth: usize) -> Result<RawStep, JsonErro
 
 enum Ver {
     Bad,
-    Object { pass: bool, stamp: Stamp },
+    Object {
+        pass: bool,
+        stamp: Stamp,
+        host_err: Option<String>,
+    },
 }
 
 fn parse_verification(parser: &mut Parser<'_>, depth: usize) -> Result<Ver, JsonError> {
@@ -291,6 +299,9 @@ fn parse_verification(parser: &mut Parser<'_>, depth: usize) -> Result<Ver, Json
     let mut tree: Option<String> = None;
     let mut tree_bad = false;
     let mut tree_seen = false;
+    let mut host_fields: Vec<(String, Value)> = Vec::new();
+    let mut is_host_oracle = false;
+    let mut bad_schema = false;
     parser.with_object(depth, |parser, key, depth| {
         match key {
             "passed" => {
@@ -326,10 +337,38 @@ fn parse_verification(parser: &mut Parser<'_>, depth: usize) -> Result<Ver, Json
                     parser.skip_value(depth)?;
                 }
             }
+            "schema_version" => match take_i64(parser, depth)? {
+                Some(1) => {}
+                Some(2) => is_host_oracle = true,
+                _ => bad_schema = true,
+            },
+            "host_checks" | "guest_summary_trusted_alone" => {
+                let val = parser.take_value(depth)?;
+                host_fields.push((key.to_string(), val));
+            }
+            "receipt_kind" => {
+                if matches!(parser.kind()?, Kind::String) {
+                    if parser.take_string()? == "host_oracle" {
+                        is_host_oracle = true;
+                    }
+                } else {
+                    parser.skip_value(depth)?;
+                }
+            }
             _ => parser.skip_value(depth)?,
         }
         Ok(())
     })?;
+    if bad_schema {
+        return Ok(Ver::Bad);
+    }
+    let host_err = if is_host_oracle || !host_fields.is_empty() {
+        let doc = Value::Object(host_fields);
+        let errs = crate::host_oracle::validate_host_checks(&doc, is_host_oracle);
+        (!errs.is_empty()).then(|| errs.join("; "))
+    } else {
+        None
+    };
     Ok(Ver::Object {
         pass: passed,
         stamp: stamp_of(
@@ -342,6 +381,7 @@ fn parse_verification(parser: &mut Parser<'_>, depth: usize) -> Result<Ver, Json
             tree,
             tree_bad,
         ),
+        host_err,
     })
 }
 
@@ -578,7 +618,7 @@ impl Index {
         let (kind, stamp) = match rec {
             StepRec::Absent => (StepKind::NotVerified, Stamp::empty()),
             StepRec::Bad => (StepKind::Bad, Stamp::empty()),
-            StepRec::Fail(stamp) => (StepKind::Fail, clone_stamp(stamp)),
+            StepRec::Fail(stamp, why) => (StepKind::Fail(why.clone()), clone_stamp(stamp)),
             StepRec::Pass(stamp) => (StepKind::Pass, clone_stamp(stamp)),
         };
         Ok(StepHit { kind, stamp })

@@ -1,5 +1,14 @@
 # Changelog
 
+## Unreleased
+
+- **Embedded Velum v0.3.4 subset (`src/velum/`):** Synced verbatim `compact.rs`, `crypto.rs`, `health.rs`, `json.rs`, `json_parse.rs`, `root.rs`, and `stamp.rs` from Velum `0.3.4`; verified via `velum embed-check src/velum` and `tests/velum_copy.rs`.
+- **Passive disk-only evidence adapters (`src/sigillum_policy.rs`, `src/passive_receipts.rs`, `src/suite_receipts.rs`, `src/host_oracle.rs`):** Added read-only adapters for `sigillum:spec-lock[#require-sig]` (`-n sigillum-spec-lock`), `sigillum:allowlist` (hardcoded `.sigillum/allowlist.json` under `-n sigillum-allowlist`), `chisel:runner-gate`, `proof-cite:`, `praxis:`, `certum:`, `limes:[#strict]`, and `bilanx:[#min:N]`.
+- **Attestation Law G2/G4 hardening (`src/attestation.rs`):** Refutes claims on `scanned_file_count == 0`, `skipped_file_count > 0`, `skipped_rule_count > 0`, `exit_code != 0` / `subprocess_exit_code != 0`, self-asserted `approvedBy`/`approved_by`, or unsigned/unverified allowlists.
+- **Schema v2 host oracle checks (`src/host_oracle.rs`, `src/trammel_idx.rs`, `src/trammel.rs`):** Validates `host_checks` fail-closed on `trammel:` and `praxis:` receipts, refuting `guest_summary_trusted_alone: true` or any failed host check (`DOWN`, `loopback_impostor_detected`, `stderr_clean: false`, target count mismatch or zero, `skipped_target_count > 0`, `raw_artifact_entropy_ok: false`).
+- **Governance and deferral gates (`src/claim.rs`, `src/defer.rs`, `src/verdict.rs`, `src/cli.rs`):** Added `source: "smuggled_coordinator_prompt"` tagging, CLI-only `adsertio defer --id <claim> --ref <issue>` (refused over MCP; enforces interactive human TTY with agent env var refusal or detached Sigillum signature with `principal != author`; read-time tamper guard), and `adsertio view --gate-keep`.
+- **Shared standalone conventions (`src/store.rs`, `src/cli_cmd.rs`, `src/mcp.rs`, `src/tools.rs`):** Per-call `project_root` (refusing `$HOME` and filesystem roots unless `allow_home_root: true`), compact-by-default MCP output (`<= 3584` B unless `verbose: true`), and 5-state `health` in `adsertio ready --json`.
+
 ## 1.8.0 (2026-12-18)
 
 Hardening from a field report and code review: report ingestion, rejection of self-authored attestations, shared per-user signers file with system `ssh-keygen`, missing-stamp drift detection, complete tool parameter descriptions, plain-word messages, and removal of SQLite legacy hints.

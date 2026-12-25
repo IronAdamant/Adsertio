@@ -13,10 +13,15 @@ use crate::fsx;
 /// A Trammel selector. Ids are the row `id`, digits only.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Trammel {
-    Step { plan: i64, step: i64 },
+    Step {
+        plan: i64,
+        step: i64,
+    },
     Plan(i64),
     Constraint(i64),
     Failure(i64),
+    /// Standalone Schema v2 host-oracle receipt (`trammel:<receipt.json>#host-oracle`).
+    HostOracle,
 }
 
 /// A Chisel selector.
@@ -25,6 +30,8 @@ pub enum Chisel {
     Test(String),
     /// The path with backslashes made forward slashes.
     File(String),
+    /// Passive runner-gate receipt (`chisel:runner-gate` or `chisel:<path>#runner-gate`).
+    RunnerGate,
 }
 
 /// A Probatio selector.
@@ -57,6 +64,17 @@ pub enum Sigillum {
         sig: String,
         signers: Option<String>,
     },
+    /// `sigillum:spec-lock` or `sigillum:spec-lock#require-sig`
+    SpecLock { require_sig: bool },
+    /// `sigillum:allowlist` (hardcoded `.sigillum/allowlist.json` + `.sig`)
+    Allowlist,
+}
+
+/// A parsed `proof-cite:` pointer referencing a Chisel citation receipt on disk.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ProofCite {
+    pub receipt_path: String,
+    pub expected_citation: Option<String>,
 }
 
 /// Every accepted pointer shape, as `adsertio_guide` lists them.
@@ -65,8 +83,11 @@ pub const SHAPES: &[&str] = &[
     "trammel:.trammel/store#plan-<id>",
     "trammel:.trammel/store#constraint-<id>",
     "trammel:.trammel/store#failure-<id>",
+    "trammel:<json>#host-oracle",
     "chisel:.chisel/store#test:<test_id>",
     "chisel:.chisel/store#file:<path>",
+    "chisel:runner-gate",
+    "chisel:<json>#runner-gate",
     "probatio:<out-dir>",
     "probatio:<out-dir>#survivors",
     "probatio:out/run#survivors",
@@ -77,8 +98,19 @@ pub const SHAPES: &[&str] = &[
     "sigillum:file:<manifest>@<stamp>#strict",
     "sigillum:<path>@<stamp>",
     "sigillum:<path>#sig:<sig>",
+    "sigillum:spec-lock",
+    "sigillum:spec-lock#require-sig",
+    "sigillum:allowlist",
     "attestation:<json>",
     "attestation:<json>#<gate>",
+    "proof-cite:<path>::<test_id>->target:<path>::<test_id>@<json>",
+    "proof-cite:<json>",
+    "praxis:<json>",
+    "certum:<json>",
+    "limes:<json>",
+    "limes:<json>#strict",
+    "bilanx:<json>",
+    "bilanx:<json>#min:<id>",
 ];
 
 /// The expected shape for each tool, as a write error states it.
@@ -87,8 +119,13 @@ fn expected(tool: &str) -> &'static str {
         "trammel" => "trammel:<store>#plan-<id>/step-<id>, #plan-<id>, #constraint-<id> or #failure-<id> (ids are numbers), such as trammel:.trammel/store#plan-1/step-2",
         "chisel" => "chisel:<store>#test:<test_id> or chisel:<store>#file:<path>, such as chisel:.chisel/store#test:tests/a.rs:t1",
         "probatio" => "probatio:<out-dir>, or with #survivors, #mutant:<id> or #ledger",
-        "sigillum" => "sigillum:file:<manifest>@<stamp>[#strict], sigillum:<file>@<stamp>, or sigillum:<target>#sig:<sig>",
+        "sigillum" => "sigillum:file:<manifest>@<stamp>[#strict], sigillum:<file>@<stamp>, sigillum:<target>#sig:<sig>, sigillum:spec-lock[#require-sig], or sigillum:allowlist",
         "attestation" => "attestation:<json-path> or attestation:<json-path>#<gate>",
+        "proof-cite" => "proof-cite:<test>::<sym>->target:<prod>::<sym>@<receipt.json> or proof-cite:<receipt.json>",
+        "praxis" => "praxis:<receipt.json> or praxis:<receipt.json>#<oracle_id>",
+        "certum" => "certum:<receipt.json> or certum:<receipt.json>#<goal_or_fn>",
+        "limes" => "limes:<receipt.json> or limes:<receipt.json>#strict",
+        "bilanx" => "bilanx:<receipt.json> or bilanx:<receipt.json>#min:<count>",
         _ => "relatum:<store folder>#<note-id>",
     }
 }
@@ -122,6 +159,8 @@ pub fn trammel(selector: &str) -> Result<Trammel, String> {
         return Ok(Trammel::Constraint(trammel_id(rest)?));
     } else if let Some(rest) = selector.strip_prefix("failure-") {
         return Ok(Trammel::Failure(trammel_id(rest)?));
+    } else if selector == "host-oracle" {
+        return Ok(Trammel::HostOracle);
     }
     Err(format!(
         "unknown trammel selector \"{}\"",
@@ -138,8 +177,11 @@ fn trammel_id(text: &str) -> Result<i64, String> {
 }
 
 pub fn chisel(selector: &str) -> Result<Chisel, String> {
+    if selector == "runner-gate" {
+        return Ok(Chisel::RunnerGate);
+    }
     if selector.is_empty() {
-        return Err("a selector is required: test:<test_id> or file:<path>".into());
+        return Err("a selector is required: test:<test_id>, file:<path>, or runner-gate".into());
     }
     if let Some(id) = selector.strip_prefix("test:") {
         if id.is_empty() {
@@ -148,8 +190,9 @@ pub fn chisel(selector: &str) -> Result<Chisel, String> {
         return Ok(Chisel::Test(id.to_string()));
     }
     if let Some(path) = selector.strip_prefix("file:") {
-        if path.is_empty() || path.split(['/', '\\']).any(|part| part == "..") {
-            return Err("file selector is empty or contains ..".into());
+        if path.is_empty() || path.contains(':') || path.split(['/', '\\']).any(|part| part == "..")
+        {
+            return Err("file selector is empty, contains '..', or contains ':'".into());
         }
         return Ok(Chisel::File(path.replace('\\', "/")));
     }
@@ -187,6 +230,7 @@ fn mutant_id(id: &str) -> bool {
         && id != ".."
         && !id.contains('/')
         && !id.contains('\\')
+        && !id.contains(':')
         && !id.contains('\0')
         && !id.contains("..")
 }
@@ -225,6 +269,28 @@ pub fn note_id(id: &str) -> bool {
 
 /// Parse a `sigillum:` pointer's path and optional `#selector`.
 pub fn sigillum(path: &str, selector: Option<&str>) -> Result<Sigillum, String> {
+    if path == "spec-lock" {
+        let require_sig = match selector {
+            None => false,
+            Some("require-sig") => true,
+            Some(other) => {
+                return Err(format!(
+                    "unknown sigillum:spec-lock selector \"{}\"",
+                    fsx::clip(other, 60)
+                ));
+            }
+        };
+        return Ok(Sigillum::SpecLock { require_sig });
+    }
+    if path == "allowlist" {
+        if let Some(other) = selector {
+            return Err(format!(
+                "sigillum:allowlist takes no selector (got \"{}\")",
+                fsx::clip(other, 60)
+            ));
+        }
+        return Ok(Sigillum::Allowlist);
+    }
     if let Some(rest) = path.strip_prefix("file:") {
         let Some((manifest, stamp_str)) = rest.rsplit_once('@') else {
             return Err("manifest pointer must end with @<stamp>".into());
@@ -294,23 +360,89 @@ fn check_rel_subpath(path: &str, label: &str) -> Result<(), String> {
 
 /// Parse an optional `#<gate>` selector on `attestation:<json>[#<gate>]`.
 pub fn attestation(selector: Option<&str>) -> Result<Option<String>, String> {
-    let Some(gate) = selector else {
+    simple_opt_id(selector, "attestation gate")
+}
+
+/// Parse an optional `#<id>` selector (`[A-Za-z0-9._:/-]`, <= 160 chars).
+pub fn simple_opt_id(selector: Option<&str>, label: &str) -> Result<Option<String>, String> {
+    let Some(id) = selector else {
         return Ok(None);
     };
-    if gate.is_empty() {
-        return Err("attestation gate name after # is empty".into());
+    if id.is_empty() {
+        return Err(format!("{label} after # is empty"));
     }
-    if gate.len() > 120
-        || !gate
+    if id.len() > 160
+        || !id
             .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.' | b':'))
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.' | b':' | b'/'))
     {
-        return Err(format!(
-            "invalid attestation gate \"{}\"",
-            fsx::clip(gate, 60)
-        ));
+        return Err(format!("invalid {label} \"{}\"", fsx::clip(id, 60)));
     }
-    Ok(Some(gate.to_string()))
+    Ok(Some(id.to_string()))
+}
+
+/// Parse `proof-cite:<test>::<sym>->target:<prod>::<sym>@<receipt>` or `proof-cite:<receipt>[#<cite>]`.
+pub fn proof_cite(path: &str, selector: Option<&str>) -> Result<ProofCite, String> {
+    if let Some((cite, receipt)) = path.rsplit_once('@') {
+        if selector.is_some() {
+            return Err("proof-cite with @<receipt> does not take #selector".into());
+        }
+        if cite.is_empty() || !cite.contains("->") {
+            return Err("proof-cite before @ must be `<test>::<sym>->target:<prod>::<sym>`".into());
+        }
+        check_rel_subpath(receipt, "proof-cite receipt path")?;
+        return Ok(ProofCite {
+            receipt_path: receipt.to_string(),
+            expected_citation: Some(cite.to_string()),
+        });
+    }
+    check_rel_subpath(path, "proof-cite receipt path")?;
+    let expected_citation = match selector {
+        None => None,
+        Some("") => return Err("proof-cite selector after # is empty".into()),
+        Some(s) => Some(s.to_string()),
+    };
+    Ok(ProofCite {
+        receipt_path: path.to_string(),
+        expected_citation,
+    })
+}
+
+/// Parse `bilanx:<receipt>[#min:<N>]` returning minimum required `cases_executed` (default `1`).
+pub fn bilanx(selector: Option<&str>) -> Result<u64, String> {
+    match selector {
+        None => Ok(1),
+        Some(s) => {
+            let Some(raw) = s.strip_prefix("min:") else {
+                return Err(format!(
+                    "unknown bilanx selector \"{}\"; use #min:<N>",
+                    fsx::clip(s, 40)
+                ));
+            };
+            let n: u64 = raw.parse().map_err(|_| {
+                format!(
+                    "bilanx min count \"{}\" must be a positive integer",
+                    fsx::clip(raw, 20)
+                )
+            })?;
+            if n == 0 {
+                return Err("bilanx #min:<N> must be >= 1".into());
+            }
+            Ok(n)
+        }
+    }
+}
+
+/// Validate `limes:<receipt>[#strict]`.
+pub fn limes(selector: Option<&str>) -> Result<bool, String> {
+    match selector {
+        None => Ok(false),
+        Some("strict") => Ok(true),
+        Some(other) => Err(format!(
+            "unknown limes selector \"{}\"; use #strict",
+            fsx::clip(other, 40)
+        )),
+    }
 }
 
 /// The write-time check: the path rules of [`claim::valid_pointer`], then the
@@ -325,12 +457,18 @@ pub fn check(pointer: &str) -> Result<(), String> {
     let note_file = tool == "relatum" && path.trim_end_matches('/').ends_with(".md");
     let refused = match tool {
         "trammel" => trammel(sel).err(),
+        "chisel" if path == "runner-gate" && selector.is_none() => None,
         "chisel" => chisel(sel).err(),
         "probatio" => probatio(sel).err(),
         "relatum" if note_file => Some("the path names a note file, not the store folder".into()),
         "relatum" => relatum(sel).err(),
         "sigillum" => sigillum(path, selector).err(),
         "attestation" => attestation(selector).err(),
+        "proof-cite" => proof_cite(path, selector).err(),
+        "praxis" => simple_opt_id(selector, "praxis oracle id").err(),
+        "certum" => simple_opt_id(selector, "certum goal/function").err(),
+        "limes" => limes(selector).err(),
+        "bilanx" => bilanx(selector).err(),
         _ => None,
     };
     let Some(why) = refused else {

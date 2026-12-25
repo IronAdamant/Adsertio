@@ -1,7 +1,6 @@
-//! `src/velum/` embeds Velum's frozen `crypto.rs` + `stamp.rs` subset verbatim
-//! (see `docs/EMBEDDING.md` in Velum). These tests fail if either copied file
-//! drifts from its pinned Velum SHA-256 hash or fails the canonical stamp
-//! conformance vectors.
+//! `src/velum/` embeds Velum v0.3.4's subset verbatim (see `docs/EMBEDDING.md`
+//! in Velum). These tests fail if any copied file drifts from its pinned Velum
+//! SHA-256 hash or fails the canonical stamp conformance vectors.
 
 use std::fs;
 use std::path::Path;
@@ -12,8 +11,28 @@ use adsertio::velum::stamp::{canonicalise, hash, verify, CanonError, Scheme, Sta
 
 const EXPECTED_FILES: &[(&str, &str)] = &[
     (
+        "compact.rs",
+        "f921bdfe8708f3e95f95b5a8bdba7826728ecf39a0a60de7ac1661aedf40e82e",
+    ),
+    (
         "crypto.rs",
         "2a776531d786a0f01cc657cc6020f3a1a9c5aa1c97a8e419c0086e1bf50cebfd",
+    ),
+    (
+        "health.rs",
+        "77e2f54b859266d7f2dec6a0576b89588ba65de3236a8052f1c736e8336158cf",
+    ),
+    (
+        "json.rs",
+        "4e130db194726393f9d8ff383b94ba596b7052b6535a1e75c4088bc22fd7c0be",
+    ),
+    (
+        "json_parse.rs",
+        "c514d82dc0007cb31761d68683a041f3c139bb2e2612b581a46e8d6a56d3e989",
+    ),
+    (
+        "root.rs",
+        "c9138164bc5ec53fd1afc2c1650a299052b50bad13e33e385c2aac2bc8d1163e",
     ),
     (
         "stamp.rs",
@@ -43,7 +62,7 @@ fn velum_subset_matches_pinned_hashes() {
         let actual = sha256_hex(&normalize_crlf(&raw));
         assert_eq!(
             actual, expected,
-            "src/velum/{name} drifted from pinned Velum release"
+            "src/velum/{name} drifted from pinned Velum v0.3.4 release"
         );
     }
 }

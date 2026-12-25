@@ -7,6 +7,7 @@
 //! `SIGILLUM_BIN`) and per-project signers files (`.agent/allowed_signers`)
 //! are never consulted to pick the signers file or the verifier.
 
+use crate::path_guard::is_symlink_or_reparse;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -83,7 +84,7 @@ pub fn inspect_user_signers() -> (Option<PathBuf>, SignersState) {
                     SignersState::Unusable(format!("cannot stat {}: {e}", full.display())),
                 );
             }
-            Ok(meta) if meta.file_type().is_symlink() => {
+            Ok(meta) if is_symlink_or_reparse(&meta) => {
                 let what = if is_last {
                     "signers file is a symbolic link".to_string()
                 } else {
@@ -127,7 +128,7 @@ pub fn inspect_signers_path(path: &Path) -> SignersState {
     match fs::symlink_metadata(path) {
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => SignersState::Missing,
         Err(e) => SignersState::Unusable(format!("cannot stat signers file: {e}")),
-        Ok(meta) if meta.file_type().is_symlink() => {
+        Ok(meta) if is_symlink_or_reparse(&meta) => {
             SignersState::Unusable("signers file is a symbolic link".into())
         }
         Ok(meta) if !meta.is_file() => {
@@ -252,12 +253,12 @@ pub fn legacy_project_signers_note(signers: Option<&Path>) -> String {
 #[cfg(windows)]
 fn is_regular_non_symlink(path: &Path) -> bool {
     fs::symlink_metadata(path)
-        .map(|m| !m.file_type().is_symlink() && m.is_file())
+        .map(|m| !is_symlink_or_reparse(&m) && m.is_file())
         .unwrap_or(false)
 }
 
 #[cfg(windows)]
-fn windows_drive_prefix(path: &Path) -> Option<String> {
+pub(crate) fn windows_drive_prefix(path: &Path) -> Option<String> {
     let text = path.to_str()?;
     let bytes = text.as_bytes();
     if bytes.len() >= 2 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':' {
@@ -268,7 +269,7 @@ fn windows_drive_prefix(path: &Path) -> Option<String> {
 }
 
 #[cfg(windows)]
-fn windows_system_dir() -> Option<PathBuf> {
+pub(crate) fn windows_system_dir() -> Option<PathBuf> {
     use std::ffi::OsString;
     use std::os::windows::ffi::OsStringExt;
 

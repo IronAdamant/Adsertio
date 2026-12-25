@@ -16,11 +16,28 @@ use crate::verdict::{Evidence, State};
 use std::path::Path;
 
 pub fn evaluate(project: &Path, pointer: &str) -> Evidence {
+    evaluate_with(project, pointer, None, None)
+}
+
+pub fn evaluate_with(
+    project: &Path,
+    pointer: &str,
+    signers: Option<&Path>,
+    verifier: Option<&Path>,
+) -> Evidence {
     if let Err(text) = claim::valid_pointer(pointer) {
         return evidence(pointer, State::Unreadable, text);
     }
     let (_, rel, selector) = selector::split(pointer);
+    if selector == Some("host-oracle") {
+        return crate::host_oracle::evaluate_host_oracle_file_with(
+            project, pointer, rel, "trammel", None, signers, verifier,
+        );
+    }
     let at = crate::home::trammel(project, rel);
+    if let Err(err) = at.validate() {
+        return evidence(pointer, State::Unreadable, at.explain(err));
+    }
     let index = match crate::cache::trammel(&at.root, &at.rel, || {
         let loaded = read::load_trammel_text(&at.root, &at.rel)?;
         crate::trammel_idx::parse(&loaded.text, &at.rel)
@@ -63,6 +80,7 @@ fn evidence(pointer: &str, state: State, detail: impl Into<String>) -> Evidence 
         malformed: false,
         principal: None,
         canonical_signers: false,
+        receipt_signed: false,
     }
 }
 
@@ -92,9 +110,12 @@ fn judge(
                     State::Unreadable,
                     format!("{what} verification is not an object"),
                 ),
-                crate::trammel_idx::StepKind::Fail => (
+                crate::trammel_idx::StepKind::Fail(why) => (
                     State::Fail,
-                    format!("{what} verification.passed is not true"),
+                    match why {
+                        Some(msg) => format!("{what} failed Law G7 host_checks: {msg}"),
+                        None => format!("{what} verification.passed is not true"),
+                    },
                 ),
                 crate::trammel_idx::StepKind::Pass => {
                     (State::Pass, format!("{what} verification.passed is true"))
@@ -161,5 +182,6 @@ fn judge(
                 ))
             }
         }
+        Sel::HostOracle => Err("host-oracle handled before store index".into()),
     }
 }

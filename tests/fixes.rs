@@ -71,7 +71,7 @@ fn omitting_limit_returns_every_claim_and_ids_sort_numerically() {
         std::fs::write(claims.join(format!("c{n}.md")), body).unwrap();
     }
     let out = Command::new(CLI)
-        .args(["ls"])
+        .args(["ls", "--verbose"])
         .current_dir(&dir)
         .output()
         .unwrap();
@@ -88,7 +88,7 @@ fn omitting_limit_returns_every_claim_and_ids_sort_numerically() {
     assert!(at("c2") < at("c10") && at("c10") < at("c100"), "{text}");
 
     let viewed = Command::new(CLI)
-        .args(["view"])
+        .args(["view", "--verbose"])
         .current_dir(&dir)
         .output()
         .unwrap();

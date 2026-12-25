@@ -94,7 +94,7 @@ pub fn load_trammel_text(project: &Path, rel: &str) -> Result<TrammelText, ReadE
 
 pub fn check_trammel_schema(doc: &Value, rel: &str) -> Result<(), ReadError> {
     match doc.get("schema_version").and_then(Value::as_i64) {
-        Some(1) => Ok(()),
+        Some(1 | 2) => Ok(()),
         Some(version) => Err(ReadError::Unreadable(format!(
             "{rel} has schema_version {version}, which this reader does not understand"
         ))),
@@ -187,6 +187,10 @@ pub fn read_chisel(project: &Path, rel: &str) -> Result<Snapshot, ReadError> {
 /// A path inside the project, resolved. Not there is [`ReadError::Missing`];
 /// any route out of the project is [`ReadError::Unreadable`].
 pub(crate) fn open_contained(project: &Path, rel: &str) -> Result<PathBuf, ReadError> {
+    if let Err(err) = crate::path_guard::validate_external_path(&project.to_string_lossy(), "root")
+    {
+        return Err(ReadError::Unreadable(err));
+    }
     match fsx::project_file(project, rel) {
         Ok(path) => Ok(path),
         Err(text) if text.ends_with("does not exist") => Err(ReadError::Missing(text)),

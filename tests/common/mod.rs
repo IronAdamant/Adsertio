@@ -1,4 +1,5 @@
 #![allow(dead_code)]
+pub mod section2_helpers;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -78,6 +79,22 @@ pub fn is_error(reply: &str) -> bool {
 
 pub fn is_ok(reply: &str) -> bool {
     reply.contains("\"isError\":false")
+}
+
+/// RAII guard removing this test repository's OS-home external deferral ledger
+/// on drop so `cargo test` leaves zero orphan `.jsonl` files in the user profile.
+pub struct DeferLedgerGuard(Option<PathBuf>);
+
+impl Drop for DeferLedgerGuard {
+    fn drop(&mut self) {
+        if let Some(p) = &self.0 {
+            let _ = std::fs::remove_file(p);
+        }
+    }
+}
+
+pub fn clean_defer_ledger(dir: &Path) -> DeferLedgerGuard {
+    DeferLedgerGuard(adsertio::defer_ledger::external_deferral_ledger_path(dir).ok())
 }
 
 pub fn strays(dir: &Path) -> Vec<String> {

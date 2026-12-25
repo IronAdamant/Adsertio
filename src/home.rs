@@ -51,6 +51,9 @@ fn logical(rel: &str) -> String {
 
 /// The folder Trammel keeps its store in for this value of `TRAMMEL_DB_PATH`.
 pub fn trammel_folder(value: &Path) -> PathBuf {
+    if crate::path_guard::validate_external_path(&value.to_string_lossy(), TRAMMEL_VAR).is_err() {
+        return value.to_path_buf();
+    }
     if value.extension().and_then(|e| e.to_str()) == Some("db") {
         return value.parent().unwrap_or(value).join(".trammel");
     }
@@ -88,6 +91,12 @@ pub fn chisel_with(var: Option<&Path>, project: &Path, rel: &str) -> Located {
             rel: "store".into(),
             var: Some(CHISEL_VAR),
         },
+        Some(value) if logical(rel) == ".chisel/runner-gate.json" => Located {
+            path: value.join("runner-gate.json"),
+            root: value.to_path_buf(),
+            rel: "runner-gate.json".into(),
+            var: Some(CHISEL_VAR),
+        },
         _ => inside(project, rel),
     }
 }
@@ -102,6 +111,16 @@ fn inside(project: &Path, rel: &str) -> Located {
 }
 
 impl Located {
+    /// Validate external store roots supplied via `TRAMMEL_DB_PATH` or
+    /// `CHISEL_STORAGE_DIR` before touching the filesystem (rejecting Windows
+    /// device paths, DOS device names, NTFS ADS, and trailing dots/spaces).
+    pub fn validate(&self) -> Result<(), String> {
+        if let Some(var) = self.var {
+            crate::path_guard::validate_external_path(&self.root.to_string_lossy(), var)?;
+        }
+        Ok(())
+    }
+
     /// `: looked in <path> (<VAR>)` for a store that is somewhere else; empty
     /// for one inside the project.
     pub fn where_text(&self) -> String {

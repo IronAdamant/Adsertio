@@ -331,9 +331,7 @@ fn read_report_contained(project: &Path, rel: &str) -> Result<(PathBuf, String),
 
 fn read_report_cli(project: &Path, file: &str) -> Result<(PathBuf, String), String> {
     let trimmed = file.trim();
-    if trimmed.is_empty() {
-        return Err("file path is empty".into());
-    }
+    crate::path_guard::validate_external_path(trimmed, "report")?;
     let direct = PathBuf::from(trimmed);
     let path = if direct.is_absolute() || direct.exists() {
         direct
@@ -364,30 +362,33 @@ fn read_report_cli(project: &Path, file: &str) -> Result<(PathBuf, String), Stri
 /// project, e.g. a harness hand-back file), validates and parses it before
 /// creating the store, then writes claims idempotently.
 pub fn ingest_file(file: &str, author: Option<&str>) -> Result<IngestResult, String> {
-    ingest_file_inner(file, author, true)
+    ingest_file_with(file, author, true, None, false)
 }
 
 /// MCP `adsertio_ingest_report`: strictly contained inside the project root
 /// (refuses `..`, absolute paths, drive letters, `:` segments, and symlinks).
 pub fn ingest_file_mcp(file: &str, author: Option<&str>) -> Result<IngestResult, String> {
-    ingest_file_inner(file, author, false)
+    ingest_file_with(file, author, false, None, false)
 }
 
-fn ingest_file_inner(
+pub fn ingest_file_with(
     file: &str,
     author: Option<&str>,
     allow_external: bool,
+    project_root: Option<&str>,
+    allow_home_root: bool,
 ) -> Result<IngestResult, String> {
     let author = normalise_author(author.unwrap_or("agent"))?;
-    let probe_project = Store::open_if_any()?
-        .map(|s| s.project)
-        .unwrap_or_else(|| std::env::current_dir().unwrap_or_else(|_| PathBuf::from(".")));
+    let probe_project = match Store::open_if_any_at(project_root, allow_home_root)? {
+        Some(s) => s.project,
+        None => crate::store::resolve_root(project_root, allow_home_root)?,
+    };
     let (path, text) = if allow_external {
         read_report_cli(&probe_project, file)?
     } else {
         read_report_contained(&probe_project, file)?
     };
-    let (store, made) = Store::open_or_init()?;
+    let (store, made) = Store::open_or_init_at(project_root, allow_home_root)?;
     crate::store::claims_ready(&store, true)?;
     let source_name = path
         .file_name()
@@ -396,12 +397,8 @@ fn ingest_file_inner(
     let lines = parse_report(&text);
     let claims_dir = store.claims_dir();
 
-    let mut created = Vec::new();
-    let mut skipped = 0u64;
-    let mut verified = 0u64;
-    let mut unverified = 0u64;
-    let mut refuted = 0u64;
-    let mut evaluated = Vec::new();
+    let (mut created, mut evaluated) = (Vec::new(), Vec::new());
+    let (mut skipped, mut verified, mut unverified, mut refuted) = (0u64, 0u64, 0u64, 0u64);
 
     crate::cache::with_cache(|| -> Result<(), String> {
         for item in &lines {
@@ -437,6 +434,10 @@ fn ingest_file_inner(
                 tags: Vec::new(),
                 severity: None,
                 finding_state: None,
+                source: None,
+                deferral_ref: None,
+                deferral_authority: None,
+                deferral_proof: None,
                 body,
                 stamp: None,
                 drifted: false,

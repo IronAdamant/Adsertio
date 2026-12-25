@@ -13,9 +13,14 @@
 //! only in tool state. The evidence's commit is compared here and never
 //! passed to git; a tree id is passed only once it is checked to be hex.
 
+use crate::fresh_git::{dirty_tracked_paths, head_commit, staged_tree_cached, tool_state_only};
 use crate::verdict::{Evidence, State};
 use std::path::Path;
-use std::process::{Command, Stdio};
+
+pub use crate::fresh_git::{
+    dirty_tracked_paths_uncached, head_and_tree_uncached, head_commit_uncached,
+    staged_tree_uncached,
+};
 
 pub fn apply(project: &Path, created: &str, evidence: &mut Evidence) {
     apply_with_mode(project, created, evidence, false);
@@ -36,6 +41,38 @@ pub fn apply_with_mode(project: &Path, created: &str, evidence: &mut Evidence, s
     if staged {
         check_staged(project, evidence);
         return;
+    }
+    if is_vnext_passive_receipt(&evidence.pointer)
+        && (evidence.provenance.is_empty()
+            || evidence.untracked_provenance
+            || evidence.provenance.iter().any(|p| p.tree.is_none()))
+    {
+        if let Ok((_, head_tree)) = head_commit(project) {
+            evidence.state = State::Stale;
+            evidence.detail = format!(
+                "stale: receipt missing required git_tree matching HEAD's tree {head_tree}; {}",
+                evidence.detail
+            );
+            return;
+        }
+    }
+    if evidence.pointer.starts_with("chisel:") && evidence.untracked_provenance {
+        if let Ok((head, _)) = head_commit(project) {
+            evidence.state = State::Stale;
+            evidence.detail = format!(
+                "stale: Chisel recorded empty commit while git HEAD is {head}; {}",
+                evidence.detail
+            );
+            return;
+        }
+    }
+    if evidence.pointer.starts_with("probatio:") && evidence.provenance.is_empty() {
+        if let Ok(dirty) = dirty_tracked_paths(project) {
+            if !dirty.is_empty() {
+                mark_dirty_stale(evidence, &dirty);
+                return;
+            }
+        }
     }
     if evidence.at.is_none() && evidence.provenance.is_empty() {
         note_no_time(evidence);
@@ -158,6 +195,23 @@ fn stale_by_time(evidence: &mut Evidence) {
     );
 }
 
+fn mark_dirty_stale(evidence: &mut Evidence, dirty: &[String]) {
+    let shown: Vec<&str> = dirty.iter().take(4).map(String::as_str).collect();
+    let more = dirty.len().saturating_sub(shown.len());
+    let tail = if more > 0 {
+        format!(" (and {more} more)")
+    } else {
+        String::new()
+    };
+    evidence.state = State::Stale;
+    evidence.detail = format!(
+        "stale: working tree has uncommitted changes (tracked or untracked source/test file(s)): {}{tail}; {}{}",
+        shown.join(", "),
+        evidence.detail,
+        rerun_hint(&evidence.pointer, true)
+    );
+}
+
 /// Check every paired `(commit, tree)` provenance record against HEAD.
 /// When a record carries `tree`, that tree MUST match `HEAD^{tree}` (modulo
 /// `TOOL_STATE`) even if `commit` also equals `HEAD`, so a dirty run on `HEAD`
@@ -247,6 +301,21 @@ fn check_provenance(project: &Path, evidence: &mut Evidence) {
             (None, None) => {}
         }
     }
+    match dirty_tracked_paths(project) {
+        Ok(dirty) if dirty.is_empty() => {}
+        Ok(dirty) => {
+            mark_dirty_stale(evidence, &dirty);
+            return;
+        }
+        Err(error) => {
+            evidence.state = State::Stale;
+            evidence.detail = format!(
+                "stale: could not check working-tree status ({error}); {}",
+                evidence.detail
+            );
+            return;
+        }
+    }
     if tree_with_other_commit {
         match by_tree {
             Some(true) => evidence.detail.push_str(&format!(
@@ -263,21 +332,30 @@ fn check_provenance(project: &Path, evidence: &mut Evidence) {
     }
 }
 
-/// What to do when a pass is stale only because its commit is not HEAD. This
-/// is the usual case after an agent tests uncommitted work and then commits.
-/// A Chisel pass with no recorded tree adds that Chisel 0.25.0 or later
-/// records one, so committing exactly the tested work needs no rerun.
+/// What to do when a pass is stale because its commit/tree does not match clean
+/// HEAD. Emits tool-appropriate rerun hints for every supported adapter (`C1-E2E-13`).
 fn rerun_hint(pointer: &str, tree_recorded: bool) -> &'static str {
-    if pointer.starts_with("trammel:") {
-        "; fix: rerun the tests at HEAD (for example verify_step again for that step)"
-    } else if pointer.starts_with("probatio:") {
-        "; fix: rerun Probatio at HEAD"
-    } else if pointer.starts_with("attestation:") {
-        "; fix: regenerate the attestation at HEAD"
-    } else if tree_recorded {
-        "; fix: rerun the tests at HEAD (for example chisel run -- <test command>)"
-    } else {
-        "; fix: rerun the tests at HEAD (for example chisel run -- <test command>). Chisel 0.25.0 or later records the tested tree, so a pass on uncommitted work stays fresh when exactly that work is committed, with no rerun"
+    let (tool, path, sel) = crate::selector::split(pointer);
+    match tool {
+        "trammel" => "; fix: rerun the tests at HEAD (for example verify_step again for that step)",
+        "probatio" => "; fix: rerun Probatio at HEAD",
+        "limes" => "; fix: rerun Limes at HEAD (for example limes scan --json or limes diff --json)",
+        "bilanx" => "; fix: rerun Bilanx at HEAD (for example bilanx run --json)",
+        "certum" => "; fix: rerun Certum at HEAD (for example certum check-contracts --json)",
+        "praxis" => "; fix: rerun Praxis at HEAD (for example praxis --json oracle run --id <oracle_id>)",
+        "sigillum" => "; fix: re-verify or re-sign Sigillum artifacts at HEAD (for example sigillum spec-lock verify --json)",
+        "proof-cite" => "; fix: rerun Chisel citation verification at HEAD (for example chisel verify-citation --json)",
+        "attestation" => "; fix: regenerate the attestation at HEAD",
+        "chisel" if path == "runner-gate" || sel == Some("runner-gate") => {
+            "; fix: rerun Chisel runner-gate at HEAD (for example chisel runner-gate --json)"
+        }
+        "chisel" if tree_recorded => {
+            "; fix: rerun the tests at HEAD (for example chisel run -- <test command>)"
+        }
+        "chisel" => {
+            "; fix: rerun the tests at HEAD (for example chisel run -- <test command>). Chisel 0.25.0 or later records the tested tree, so a pass on uncommitted work stays fresh when exactly that work is committed, with no rerun"
+        }
+        _ => "; fix: regenerate this evidence receipt at HEAD",
     }
 }
 
@@ -407,116 +485,15 @@ fn days_from_civil(year: i64, month: i64, day: i64) -> Option<i64> {
     Some(era * 146_097 + doe - 719_468)
 }
 
-/// All read-only `git` spawns use `--no-optional-locks` and
-/// `GIT_OPTIONAL_LOCKS=0` so Adsertio never races with concurrent git commands.
-fn git_cmd(project: &Path) -> Command {
-    let mut cmd = Command::new("git");
-    cmd.arg("--no-optional-locks")
-        .arg("-C")
-        .arg(project)
-        .env("GIT_OPTIONAL_LOCKS", "0")
-        .env("GIT_TERMINAL_PROMPT", "0")
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null());
-    cmd
-}
-
-/// HEAD and HEAD's tree, from one `git rev-parse` per project per view.
-fn head_commit(project: &Path) -> Result<(String, String), String> {
-    crate::cache::head(project, || head_and_tree_uncached(project))
-}
-
-fn staged_tree_cached(project: &Path) -> Result<String, String> {
-    crate::cache::staged_tree(project, || staged_tree_uncached(project))
-}
-
-pub fn head_commit_uncached(project: &Path) -> Result<String, String> {
-    head_and_tree_uncached(project).map(|(head, _)| head)
-}
-
-/// `git --no-optional-locks write-tree`: exact tree OID of the staged index.
-pub fn staged_tree_uncached(project: &Path) -> Result<String, String> {
-    let output = git_cmd(project)
-        .arg("write-tree")
-        .output()
-        .map_err(|error| format!("git is not available ({error})"))?;
-    if !output.status.success() {
-        return Err("not a git repository, or staged index could not be read".into());
-    }
-    let text = String::from_utf8(output.stdout)
-        .map_err(|_| "staged tree is not valid UTF-8".to_string())?;
-    let tree = text.trim();
-    if (tree.len() == 40 || tree.len() == 64) && tree.bytes().all(|byte| byte.is_ascii_hexdigit()) {
-        Ok(tree.to_ascii_lowercase())
-    } else {
-        Err("staged index did not return a valid tree id".into())
-    }
-}
-
-/// `git rev-parse HEAD HEAD^{tree}`: the commit and its tree id.
-pub fn head_and_tree_uncached(project: &Path) -> Result<(String, String), String> {
-    let output = git_cmd(project)
-        .args(["rev-parse", "HEAD", "HEAD^{tree}"])
-        .output()
-        .map_err(|error| format!("git is not available ({error})"))?;
-    if !output.status.success() {
-        return Err("not a git repository, or HEAD could not be read".into());
-    }
-    let text =
-        String::from_utf8(output.stdout).map_err(|_| "HEAD is not valid UTF-8".to_string())?;
-    let mut lines = text.lines().map(str::trim);
-    let is_id = |text: &str| text.len() >= 7 && text.bytes().all(|byte| byte.is_ascii_hexdigit());
-    let head = lines.next().unwrap_or("");
-    if !is_id(head) {
-        return Err("HEAD is not a commit id".into());
-    }
-    let tree = lines.next().unwrap_or("");
-    if !is_id(tree) {
-        return Err("HEAD has no tree id".into());
-    }
-    Ok((head.to_string(), tree.to_ascii_lowercase()))
-}
-
-/// Tool state, not code: Adsertio's own store and the sibling IronAdamant
-/// stores. Claims and tool state are often written after tests ran, so a
-/// tested tree that differs from HEAD's (or staged) tree only here still
-/// tested the committed/staged code.
-const TOOL_STATE: [&str; 6] = [
-    ".adsertio/",
-    ".chisel/",
-    ".trammel/",
-    ".probatio/",
-    ".libellus/",
-    ".swarmnotes/",
-];
-
-/// True when `tree` and `target_tree` differ only under [`TOOL_STATE`].
-/// One `git diff-tree` per tree pair per view. Both ids have been checked to
-/// be full hex, so neither can be read as an option.
-fn tool_state_only(project: &Path, tree: &str, target_tree: &str) -> Result<bool, String> {
-    crate::cache::tree_diff(project, tree, target_tree, || {
-        let output = git_cmd(project)
-            .args([
-                "diff-tree",
-                "-r",
-                "--name-only",
-                "-z",
-                "--no-renames",
-                tree,
-                target_tree,
-            ])
-            .output()
-            .map_err(|error| format!("git is not available ({error})"))?;
-        if !output.status.success() {
-            return Err("git does not have that tree".into());
-        }
-        let text = String::from_utf8_lossy(&output.stdout);
-        Ok(text
-            .split('\0')
-            .filter(|path| !path.is_empty())
-            .all(|path| TOOL_STATE.iter().any(|dir| path.starts_with(dir))))
-    })
+/// True when `pointer` is a vNext passive or Phase 5 suite receipt that must
+/// carry a valid `git_tree` matching `HEAD^{tree}` inside a git repository.
+fn is_vnext_passive_receipt(pointer: &str) -> bool {
+    let (tool, path, sel) = crate::selector::split(pointer);
+    matches!(
+        tool,
+        "certum" | "limes" | "bilanx" | "praxis" | "proof-cite"
+    ) || (tool == "trammel" && sel == Some("host-oracle"))
+        || (tool == "chisel" && (path == "runner-gate" || sel == Some("runner-gate")))
 }
 
 /// A recorded tree matches only as a full id: a tree is never abbreviated.

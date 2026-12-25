@@ -19,6 +19,7 @@ type RunHit = Result<Option<Arc<RunRows>>, ReadError>;
 type HeadHit = Result<(String, String), String>;
 type StagedHit = Result<String, String>;
 type TreeHit = Result<bool, String>;
+type DirtyHit = Result<Vec<String>, String>;
 
 thread_local! {
     static ON: Cell<bool> = const { Cell::new(false) };
@@ -28,6 +29,7 @@ thread_local! {
     static HEAD: RefCell<Vec<(String, HeadHit)>> = const { RefCell::new(Vec::new()) };
     static STAGED: RefCell<Vec<(String, StagedHit)>> = const { RefCell::new(Vec::new()) };
     static TREE: RefCell<Vec<(String, TreeHit)>> = const { RefCell::new(Vec::new()) };
+    static DIRTY: RefCell<Vec<(String, DirtyHit)>> = const { RefCell::new(Vec::new()) };
 }
 
 struct Reset;
@@ -41,6 +43,7 @@ impl Drop for Reset {
         HEAD.with(|slot| slot.borrow_mut().clear());
         STAGED.with(|slot| slot.borrow_mut().clear());
         TREE.with(|slot| slot.borrow_mut().clear());
+        DIRTY.with(|slot| slot.borrow_mut().clear());
     }
 }
 
@@ -190,5 +193,28 @@ pub fn tree_diff(
     }
     let loaded = load();
     TREE.with(|slot| slot.borrow_mut().push((saved, loaded.clone())));
+    loaded
+}
+
+/// Uncommitted dirty tracked paths relative to `HEAD`, once per project per call.
+pub fn dirty_tracked(
+    project: &Path,
+    load: impl FnOnce() -> Result<Vec<String>, String>,
+) -> Result<Vec<String>, String> {
+    if !ON.with(|flag| flag.get()) {
+        return load();
+    }
+    let saved = project.display().to_string();
+    let hit = DIRTY.with(|slot| {
+        slot.borrow()
+            .iter()
+            .find(|(name, _)| name == &saved)
+            .map(|(_, value)| value.clone())
+    });
+    if let Some(value) = hit {
+        return value;
+    }
+    let loaded = load();
+    DIRTY.with(|slot| slot.borrow_mut().push((saved, loaded.clone())));
     loaded
 }

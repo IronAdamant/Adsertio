@@ -19,10 +19,24 @@ use std::fs;
 use std::path::Path;
 
 pub fn evaluate(project: &Path, pointer: &str) -> Evidence {
+    evaluate_with(project, pointer, None, None)
+}
+
+pub fn evaluate_with(
+    project: &Path,
+    pointer: &str,
+    signers: Option<&Path>,
+    verifier: Option<&Path>,
+) -> Evidence {
     if let Err(text) = claim::valid_pointer(pointer) {
         return evidence(pointer, State::Unreadable, text);
     }
     let (_, rel, selector) = selector::split(pointer);
+    if rel == "runner-gate" || selector == Some("runner-gate") {
+        return crate::passive_receipts::evaluate_runner_gate_with(
+            project, pointer, rel, signers, verifier,
+        );
+    }
     if path_leaves(rel) {
         return match read::read_chisel(project, rel) {
             Err(ReadError::Missing(text)) => evidence(pointer, State::Missing, text),
@@ -45,6 +59,9 @@ pub fn evaluate(project: &Path, pointer: &str) -> Evidence {
         );
     }
     let at = crate::home::chisel(project, rel);
+    if let Err(err) = at.validate() {
+        return evidence(pointer, State::Unreadable, at.explain(err));
+    }
     let index = match crate::cache::chisel(&at.root, &at.rel, || load_index(&at)) {
         Ok(index) => index,
         Err(ReadError::Missing(text)) => {
@@ -66,6 +83,7 @@ pub fn evaluate(project: &Path, pointer: &str) -> Evidence {
                 found.provenance = stamp.provenance;
                 found.malformed = stamp.malformed;
                 if stamp.no_commit {
+                    found.untracked_provenance = true;
                     found.detail.push_str(
                         "; Chisel recorded no commit for this pass (HEAD was unreadable), so no commit is checked",
                     );
@@ -88,6 +106,7 @@ fn evidence(pointer: &str, state: State, detail: impl Into<String>) -> Evidence 
         malformed: false,
         principal: None,
         canonical_signers: false,
+        receipt_signed: false,
     }
 }
 
@@ -339,6 +358,7 @@ fn judge(
     match sel {
         Sel::Test(id) => test_state(index, &id),
         Sel::File(path) => file_state(index, &path),
+        Sel::RunnerGate => Err("runner-gate handled before store index".into()),
     }
 }
 

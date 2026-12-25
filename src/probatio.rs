@@ -11,28 +11,24 @@
 //! block a pass: the run is inconclusive. An outcome Probatio does not write
 //! makes the run unreadable.
 //!
-//! Complete means every mutant in every mutant list `run.json` names has a
-//! result. A run still going, or a capped run, is inconclusive. So is a run
-//! whose list cannot be checked: no `run.json`, no patches, a list outside
-//! the project or gone. A `mutate diff` run is always inconclusive: Probatio
-//! does not write the full list a diff plans, so a call capped by
-//! `--max-mutants` cannot be told from a whole one. One broken results file
-//! makes the run unreadable; it is not dropped. `#ledger` counts entries and
-//! is never a pass: an unchecked ledger is not proof.
+//! Complete means every mutant in every mutant list `run.json` names (or every
+//! planned mutant in `plan.json` v2 for `mutate diff` runs under `C1-E2E-5`)
+//! has a result. A run still going, a capped run, or a legacy hash-only
+//! `mutate diff` `plan.json` is inconclusive. One broken results file makes
+//! the run unreadable; it is not dropped. `#ledger` counts entries and is
+//! never a pass: an unchecked ledger is not proof.
 
 use crate::claim;
 use crate::fsx;
 use crate::json::Value;
+use crate::probatio_io::{
+    check_diff_plan_against_generate, check_unexpected_results, count, describe, inside_project,
+    load_results, mutant_ids, outcome_of, parse_diff_plan_ids, survived, tally_note, Mutant,
+};
 use crate::read::{self, ReadError};
 use crate::selector::{self, Probatio as Sel};
 use crate::verdict::{Evidence, Provenance, State};
-use std::fs;
 use std::path::{Path, PathBuf};
-
-struct Mutant {
-    id: String,
-    outcome: String,
-}
 
 /// Every outcome Probatio writes (`Verdict::as_str` in Probatio).
 const KNOWN_OUTCOMES: &[&str] = &[
@@ -85,12 +81,13 @@ fn evidence(pointer: &str, state: State, detail: impl Into<String>) -> Evidence 
         malformed: false,
         principal: None,
         canonical_signers: false,
+        receipt_signed: false,
     }
 }
 
-/// Extract optional run provenance (`git_commit`, `git_tree`,
-/// `timestamp`) from `<rel>/run.json`. Older `run.json` files omitting these
-/// keys leave `provenance`/`at` empty for backwards compatibility.
+/// Extract optional run provenance (`git_commit`, `git_tree`, `timestamp`)
+/// from `<rel>/run.json`. Older `run.json` files omitting these keys leave
+/// `provenance`/`at` empty for backwards compatibility.
 fn attach_run_provenance(run: &Value, ev: &mut Evidence) {
     let (at, at_bad) = crate::fresh::read_time(run.get("timestamp"));
     let (commit_raw, mut commit_bad) = crate::fresh::read_commit(run.get("git_commit"));
@@ -256,27 +253,17 @@ enum Plan {
     Unknown(String),
 }
 
-/// Compare the results with every mutant list `run.json` names, the same
-/// check Probatio's tally makes. A list that cannot be found, read, or is
-/// outside the project, means the run cannot be shown to be complete.
+/// Compare the results with every planned mutant: for `mutate diff` runs,
+/// validates the full planned set in `<out>/plan.json` (v2 schema); otherwise
+/// checks every mutant list named by `<rel>/run.json`'s `patches`.
 fn planned(project: &Path, rel: &str, out_dir: &Path, rows: &[Mutant]) -> Plan {
-    if let Some(why) = diff_run(out_dir) {
-        return Plan::Unknown(why);
+    if let Some(plan) = diff_plan(project, rel, out_dir, rows) {
+        return plan;
     }
     let run_rel = format!("{rel}/run.json");
-    let run = match read::read_json(project, &run_rel, "probatio") {
+    let run = match read_run_json(project, &run_rel) {
         Ok(value) => value,
-        Err(ReadError::Missing(_)) => {
-            return Plan::Unknown(format!(
-                "{run_rel} is missing, so the run's mutant list is unknown"
-            ))
-        }
-        Err(ReadError::Unreadable(text)) if text.ends_with("does not exist") => {
-            return Plan::Unknown(format!(
-                "{run_rel} is missing, so the run's mutant list is unknown"
-            ))
-        }
-        Err(ReadError::Unreadable(text)) => return Plan::Unknown(text),
+        Err(why) => return Plan::Unknown(why),
     };
     let entries: Vec<&str> = match run.get("patches") {
         Some(Value::Array(items)) => {
@@ -315,6 +302,9 @@ fn planned(project: &Path, rel: &str, out_dir: &Path, rows: &[Mutant]) -> Plan {
     if ids.is_empty() {
         return Plan::Unknown(format!("the patches {run_rel} names list no mutants"));
     }
+    if let Err(why) = check_unexpected_results(&ids, rows, &format!("{run_rel} patches")) {
+        return Plan::Unknown(why);
+    }
     let total = ids.len();
     let done = ids
         .iter()
@@ -327,109 +317,73 @@ fn planned(project: &Path, rel: &str, out_dir: &Path, rows: &[Mutant]) -> Plan {
     }
 }
 
-/// `mutate diff` writes `<out>/plan.json`, `<out>/generate`, and the run in
-/// `<out>/run`. Its `plan.json` holds only a hash of the plan, and
-/// `generate/mutants.json` holds only the mutants sent to the run so far, so
-/// a call capped by `--max-mutants` (or stopped by its time budget before the
-/// batch was written) looks complete. No file names the full set.
-fn diff_run(out_dir: &Path) -> Option<String> {
-    let parent = out_dir.parent()?;
-    if parent.join("plan.json").is_file() && parent.join("generate").is_dir() {
-        Some(
-            "this is a mutate diff run; Probatio does not write the full list of mutants a diff plans (plan.json holds only a hash, and generate/mutants.json only the batch sent to the run), so a capped call cannot be told from a whole one. Point at #mutant:<id>, or score with mutate generate and mutate run".into(),
-        )
-    } else {
-        None
+fn read_run_json(project: &Path, run_rel: &str) -> Result<Value, String> {
+    match read::read_json(project, run_rel, "probatio") {
+        Ok(value) => Ok(value),
+        Err(ReadError::Missing(_)) => Err(format!(
+            "{run_rel} is missing, so the run's mutant list is unknown"
+        )),
+        Err(ReadError::Unreadable(text)) if text.ends_with("does not exist") => Err(format!(
+            "{run_rel} is missing, so the run's mutant list is unknown"
+        )),
+        Err(ReadError::Unreadable(text)) => Err(text),
     }
 }
 
-/// The mutant ids one `patches` entry holds, read the way Probatio's
-/// `load_mutants` reads them: a file is a mutant list; a folder is its
-/// `mutants.json`, or, without one, every `*.json` file in it. A relative
-/// entry is taken from the project folder, where Probatio was run.
-fn mutant_ids(project: &Path, entry: &str) -> Result<Vec<String>, String> {
-    let Some(list_rel) = inside_project(project, entry) else {
-        return Err(format!(
-            "patches \"{}\" is outside the project, or does not exist",
-            fsx::clip(entry, 80)
+/// Evaluate a `probatio mutate diff` run (`<out>/plan.json` + `<out>/generate`
+/// beside `<out>/run`). Schema v2 `plan.json` carries full `mutantIds` /
+/// `mutants` and `mutantsTotal` so completed diff runs verify cleanly while
+/// capped or legacy hash-only diff runs remain `Inconclusive` (`C1-E2E-5`).
+fn diff_plan(project: &Path, rel: &str, out_dir: &Path, rows: &[Mutant]) -> Option<Plan> {
+    let parent = out_dir.parent()?;
+    if !(parent.join("plan.json").is_file() && parent.join("generate").is_dir()) {
+        return None;
+    }
+    let plan_rel = rel
+        .rsplit_once('/')
+        .map(|(dir, _)| format!("{dir}/plan.json"))
+        .or_else(|| inside_project(project, &parent.join("plan.json").to_string_lossy()));
+    let Some(plan_rel) = plan_rel else {
+        return Some(Plan::Unknown(
+            "this is a mutate diff run; plan.json resolves outside the project".into(),
         ));
     };
-    let path = match fsx::project_file(project, &list_rel) {
-        Ok(path) => path,
-        Err(text) => return Err(format!("patches {text}")),
-    };
-    let files: Vec<String> = if path.is_file() {
-        vec![list_rel]
-    } else if path.is_dir() {
-        let combined = format!("{list_rel}/mutants.json");
-        if path.join("mutants.json").is_file() {
-            vec![combined]
-        } else {
-            let mut names = Vec::new();
-            let read =
-                fs::read_dir(&path).map_err(|error| format!("cannot read {list_rel}: {error}"))?;
-            for item in read {
-                let item = item.map_err(|error| format!("cannot read {list_rel}: {error}"))?;
-                let Some(name) = item.file_name().to_str().map(str::to_string) else {
-                    return Err(format!("a file name in {list_rel} is not UTF-8"));
-                };
-                if Path::new(&name).extension().and_then(|ext| ext.to_str()) == Some("json") {
-                    names.push(name);
-                }
-            }
-            names.sort();
-            names
-                .into_iter()
-                .map(|name| format!("{list_rel}/{name}"))
-                .collect()
+    let doc = match read::read_json(project, &plan_rel, "probatio") {
+        Ok(v) => v,
+        Err(err) => {
+            return Some(Plan::Unknown(format!(
+                "this is a mutate diff run; cannot read {plan_rel}: {}",
+                err.text()
+            )))
         }
-    } else {
-        return Err(format!("patches {list_rel} is not a file or folder"));
     };
-    let mut ids = Vec::new();
-    for file in files {
-        let list = read::read_json(project, &file, "probatio")
-            .map_err(|error| error.text().to_string())?;
-        let items = match &list {
-            Value::Array(items) => items,
-            Value::Object(_) => match list.get("mutants").and_then(Value::as_array) {
-                Some(items) => items,
-                None => return Err(format!("{file} has no mutants list")),
-            },
-            _ => return Err(format!("{file} is not a mutant list")),
-        };
-        for item in items {
-            let Some(id) = item.get("id").and_then(Value::as_str) else {
-                return Err(format!("{file} has a mutant with no id"));
-            };
-            ids.push(id.to_string());
+    let ids = match parse_diff_plan_ids(&doc, &plan_rel) {
+        Ok(Some(ids)) => ids,
+        Ok(None) => {
+            return Some(Plan::Unknown(
+                "this is a mutate diff run; Probatio does not write the full list of mutants a diff plans (plan.json holds only a hash, and generate/mutants.json only the batch sent to the run), so a capped call cannot be told from a whole one. Point at #mutant:<id>, or score with mutate generate and mutate run".into(),
+            ));
         }
+        Err(why) => return Some(Plan::Unknown(why)),
+    };
+    if let Err(why) = check_diff_plan_against_generate(project, out_dir, rel, &plan_rel, &ids) {
+        return Some(Plan::Unknown(why));
     }
-    Ok(ids)
-}
-
-/// A path from `run.json` as a project-relative path, when it is inside the
-/// project. Probatio reads a relative path from the folder it ran in; that is
-/// taken to be the project folder.
-fn inside_project(project: &Path, path: &str) -> Option<String> {
-    let p = Path::new(path);
-    if !p.is_absolute() {
-        let text = path.replace('\\', "/");
-        let text = text.trim_start_matches("./").trim_end_matches('/');
-        return if text.is_empty() || text == "." {
-            None
-        } else {
-            Some(text.to_string())
-        };
+    if let Err(why) = check_unexpected_results(&ids, rows, &plan_rel) {
+        return Some(Plan::Unknown(why));
     }
-    let root = project.canonicalize().ok()?;
-    let canon = p.canonicalize().ok()?;
-    let rel = canon.strip_prefix(&root).ok()?;
-    let text = rel.to_str()?.replace('\\', "/");
-    if text.is_empty() {
-        None
-    } else {
-        Some(text)
+    let total = ids.len();
+    let done = ids
+        .iter()
+        .filter(|id| rows.iter().any(|row| &row.id == *id))
+        .count();
+    if done < total {
+        return Some(Plan::Waiting { done, total });
+    }
+    let run_rel = format!("{rel}/run.json");
+    match read_run_json(project, &run_rel) {
+        Ok(run) => Some(Plan::Complete(run)),
+        Err(why) => Some(Plan::Unknown(why)),
     }
 }
 
@@ -452,8 +406,10 @@ fn one_mutant(project: &Path, pointer: &str, rel: &str, id: &str) -> Evidence {
                 State::Pass,
                 format!("mutant {id} outcome is killed"),
             );
-            if let Ok(run) = read::read_json(project, &format!("{rel}/run.json"), "probatio") {
-                attach_run_provenance(&run, &mut ev);
+            match read::read_json(project, &format!("{rel}/run.json"), "probatio") {
+                Ok(run) => attach_run_provenance(&run, &mut ev),
+                Err(ReadError::Missing(_)) => {}
+                Err(ReadError::Unreadable(_)) => ev.malformed = true,
             }
             ev
         }
@@ -536,210 +492,4 @@ fn ledger(project: &Path, pointer: &str, rel: &str) -> Evidence {
             entries.len()
         ),
     )
-}
-
-/// `None` when `results/` is absent. An empty folder is `Some` of an empty list.
-fn load_results(
-    project: &Path,
-    rel: &str,
-    out_dir: &Path,
-) -> Result<Option<Vec<Mutant>>, ReadError> {
-    let results = out_dir.join("results");
-    match fs::symlink_metadata(&results) {
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
-        Err(error) => {
-            return Err(ReadError::Unreadable(format!(
-                "cannot stat {rel}/results: {error}"
-            )))
-        }
-        Ok(meta) if meta.file_type().is_symlink() || meta.is_dir() => {
-            let root = project.canonicalize().map_err(|error| {
-                ReadError::Unreadable(format!("cannot resolve the project folder: {error}"))
-            })?;
-            let canon = results.canonicalize().map_err(|error| {
-                ReadError::Unreadable(format!("cannot resolve {rel}/results: {error}"))
-            })?;
-            if !canon.starts_with(&root) {
-                return Err(ReadError::Unreadable(format!(
-                    "{rel}/results resolves outside the project"
-                )));
-            }
-            if !canon.is_dir() {
-                return Err(ReadError::Unreadable(format!(
-                    "{rel}/results is not a folder"
-                )));
-            }
-        }
-        Ok(_) => {
-            return Err(ReadError::Unreadable(format!(
-                "{rel}/results is not a folder"
-            )))
-        }
-    }
-    let mut names = Vec::new();
-    for entry in fs::read_dir(&results)
-        .map_err(|error| ReadError::Unreadable(format!("cannot read {rel}/results: {error}")))?
-    {
-        let entry = entry.map_err(|error| {
-            ReadError::Unreadable(format!("cannot read {rel}/results: {error}"))
-        })?;
-        let Some(name) = entry.file_name().to_str().map(str::to_string) else {
-            return Err(ReadError::Unreadable(
-                "a result file name is not UTF-8".into(),
-            ));
-        };
-        if name.ends_with(".json") {
-            names.push(name);
-        }
-    }
-    names.sort();
-    let mut rows = Vec::new();
-    for name in names {
-        let rel_file = format!("{rel}/results/{name}");
-        let path = results.join(&name);
-        let meta = fs::symlink_metadata(&path)
-            .map_err(|error| ReadError::Unreadable(format!("cannot stat {rel_file}: {error}")))?;
-        // A symlink can leave the project, so it keeps the full path check.
-        // A regular file under the results directory, which is already inside
-        // the project, cannot: its name is one path segment.
-        let value = if meta.file_type().is_symlink() {
-            read::read_json(project, &rel_file, "probatio")?
-        } else if meta.is_file() {
-            read::read_json_file(&path, &rel_file, "probatio")?
-        } else {
-            return Err(ReadError::Unreadable(format!(
-                "{rel_file} {}",
-                crate::fsx::not_a_file(&meta)
-            )));
-        };
-        let outcome = outcome_of(&value)
-            .map_err(|text| ReadError::Unreadable(format!("{rel_file} {text}")))?;
-        let id = name.trim_end_matches(".json").to_string();
-        rows.push(Mutant { id, outcome });
-    }
-    Ok(Some(rows))
-}
-
-fn outcome_of(value: &Value) -> Result<String, String> {
-    let Some(outcome) = value.get("outcome").and_then(Value::as_str) else {
-        return Err("has no outcome".into());
-    };
-    if outcome == "killed" && value.get("cause").and_then(Value::as_str) == Some("build") {
-        Ok("unviable".into())
-    } else {
-        Ok(outcome.to_string())
-    }
-}
-
-fn count(rows: &[Mutant], outcome: &str) -> usize {
-    rows.iter().filter(|row| row.outcome == outcome).count()
-}
-
-fn survived(rows: &[Mutant]) -> usize {
-    count(rows, "survived")
-}
-
-fn describe(rows: &[Mutant]) -> String {
-    let mut counts: Vec<(String, usize)> = Vec::new();
-    for row in rows {
-        if let Some(slot) = counts.iter_mut().find(|(name, _)| *name == row.outcome) {
-            slot.1 += 1;
-        } else {
-            counts.push((row.outcome.clone(), 1));
-        }
-    }
-    counts.sort_by(|a, b| a.0.cmp(&b.0));
-    counts
-        .iter()
-        .map(|(name, n)| format!("{n} {name}"))
-        .collect::<Vec<_>>()
-        .join(", ")
-}
-
-struct TallyNote {
-    text: String,
-    saw_file: bool,
-}
-
-impl std::fmt::Display for TallyNote {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str(&self.text)
-    }
-}
-
-fn tally_note(project: &Path, rel: &str, result_survivors: usize) -> TallyNote {
-    let rel_file = format!("{rel}/tally.json");
-    let doc = match read::read_json(project, &rel_file, "probatio") {
-        Err(ReadError::Missing(_)) => {
-            return TallyNote {
-                text: String::new(),
-                saw_file: false,
-            }
-        }
-        Err(ReadError::Unreadable(text)) if text.ends_with("does not exist") => {
-            return TallyNote {
-                text: String::new(),
-                saw_file: false,
-            }
-        }
-        Err(ReadError::Unreadable(text)) => {
-            return TallyNote {
-                text: format!("tally.json ignored ({text}); trusted results/"),
-                saw_file: true,
-            }
-        }
-        Ok(doc) => doc,
-    };
-    let Some(tally_survivors) = tally_survivors(&doc) else {
-        return TallyNote {
-            text: String::new(),
-            saw_file: true,
-        };
-    };
-    if tally_survivors == result_survivors {
-        TallyNote {
-            text: String::new(),
-            saw_file: true,
-        }
-    } else {
-        TallyNote {
-            text: format!(
-                "tally.json disagrees (tally survived {tally_survivors}, results survived {result_survivors}); trusted results/"
-            ),
-            saw_file: true,
-        }
-    }
-}
-
-fn tally_survivors(doc: &Value) -> Option<usize> {
-    if let (Some(gaps), Some(rest)) = (
-        doc.get("gaps").and_then(Value::as_array),
-        doc.get("rest").and_then(Value::as_i64),
-    ) {
-        if rest >= 0 {
-            return Some(gaps.len() + rest as usize);
-        }
-    }
-    if let Some(n) = doc.get("survived").and_then(Value::as_i64) {
-        if n >= 0 {
-            return Some(n as usize);
-        }
-    }
-    doc.get("summary")
-        .and_then(Value::as_str)
-        .and_then(survived_in_summary)
-}
-
-fn survived_in_summary(text: &str) -> Option<usize> {
-    let mut number = None;
-    for token in text.split(|c: char| !c.is_ascii_alphanumeric()) {
-        if token.is_empty() {
-            continue;
-        }
-        if token == "survived" {
-            return number;
-        }
-        number = token.parse().ok();
-    }
-    None
 }

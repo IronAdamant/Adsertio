@@ -13,7 +13,7 @@ use crate::{store::Store, tools, SERVER, VERSION};
 
 pub fn run(args: &[String], as_mcp: bool) -> i32 {
     if as_mcp {
-        return crate::mcp::serve(&SERVER);
+        return run_mcp(args, "adsertio-mcp");
     }
     let Some(cmd) = args.first() else {
         eprintln!("{HELP}");
@@ -21,6 +21,10 @@ pub fn run(args: &[String], as_mcp: bool) -> i32 {
     };
     match cmd.as_str() {
         "--version" | "-V" | "version" => {
+            if args.len() > 1 {
+                eprintln!("unexpected argument \"{}\" for {}", args[1], cmd);
+                return 2;
+            }
             println!("{{\"name\":\"adsertio\",\"version\":\"{VERSION}\"}}");
             0
         }
@@ -28,12 +32,13 @@ pub fn run(args: &[String], as_mcp: bool) -> i32 {
             println!("{HELP}");
             0
         }
-        "mcp" | "serve-mcp" => crate::mcp::serve(&SERVER),
-        "init" => finish(
-            Store::init()
-                .map(|s| Value::obj(vec![("store", Value::String(s.dir.display().to_string()))])),
-        ),
-        "check" => finish(crate::tools::store_check()),
+        "mcp" | "serve-mcp" => run_mcp(&args[1..], "adsertio mcp"),
+        "init" => cli_root_cmd("init", &args[1..], |pr, allow| {
+            Store::init_at(pr, allow)
+                .map(|s| Value::obj(vec![("store", Value::String(s.dir.display().to_string()))]))
+        }),
+        "check" => cli_root_cmd("check", &args[1..], crate::tools::store_check_at),
+        "defer" => crate::defer::cli_defer(&args[1..]),
         "ready" => cli_cmd::ready(&args[1..]),
         "hook" => match crate::hook::from_argv(&args[1..]) {
             Ok(text) => {
@@ -70,6 +75,26 @@ pub fn run(args: &[String], as_mcp: bool) -> i32 {
     }
 }
 
+fn run_mcp(args: &[String], prog: &str) -> i32 {
+    match args {
+        [] => crate::mcp::serve(&SERVER),
+        [flag] if matches!(flag.as_str(), "-h" | "--help") => {
+            println!("{prog}: stdio JSON-RPC 2.0 MCP server for Adsertio ({VERSION})\n\nUSAGE\n  {prog}\n  {prog} --help | --version");
+            0
+        }
+        [flag] if matches!(flag.as_str(), "-V" | "--version") => {
+            println!("{{\"name\":\"adsertio-mcp\",\"version\":\"{VERSION}\"}}");
+            0
+        }
+        [first, ..] => {
+            eprintln!(
+                "unexpected argument \"{first}\" for {prog}; usage: {prog} [--help | --version]"
+            );
+            2
+        }
+    }
+}
+
 fn tool(name: &str) -> &'static Tool {
     tools::TOOLS
         .iter()
@@ -87,16 +112,52 @@ fn run_tool(tool: &Tool, argv: &[String]) -> Result<Result<Value, String>, i32> 
     }
 }
 
-/// `view`, plus two command-line-only flags for hooks: `--wrap
-/// cursor|claude-subagent|agy` prints the view inside the JSON a host hook
-/// reads, and `--if-store` prints nothing (or `{}` for `agy`) and exits 0 when
-/// no `.adsertio` folder is found (so a hook set for every project stays quiet
-/// where Adsertio is not used). With ADSERTIO_DIR set, a missing store is still
-/// an error.
+fn cli_root_cmd(
+    name: &str,
+    argv: &[String],
+    f: fn(Option<&str>, bool) -> Result<Value, String>,
+) -> i32 {
+    let params = &[
+        Param {
+            name: "project_root",
+            kind: Kind::Str,
+            required: false,
+            doc: "",
+            choices: &[],
+            fields: &[],
+        },
+        Param {
+            name: "allow_home_root",
+            kind: Kind::Bool,
+            required: false,
+            doc: "",
+            choices: &[],
+            fields: &[],
+        },
+    ];
+    let parsed = match parse_flags(params, name, argv) {
+        Ok(v) => v,
+        Err(e) => {
+            eprintln!("{e}");
+            return 2;
+        }
+    };
+    let pr = parsed.get("project_root").and_then(Value::as_str);
+    let allow = parsed
+        .get("allow_home_root")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    finish(f(pr, allow))
+}
+
+/// `view`, plus CLI-only flags: `--wrap cursor|claude-subagent|agy`,
+/// `--if-store`, and `--gate-keep` (Idea 1.13: exit 1 if any `p0`/`p1` is not
+/// resolved/disproven OR any `p2` remains open/partial/regressed).
 fn view(argv: &[String]) -> i32 {
     let mut rest = Vec::new();
     let mut wrap: Option<String> = None;
     let mut if_store = false;
+    let mut gate_keep = false;
     let mut i = 0;
     while i < argv.len() {
         let word = &argv[i];
@@ -106,6 +167,15 @@ fn view(argv: &[String]) -> i32 {
                 return 2;
             }
             if_store = true;
+            i += 1;
+            continue;
+        }
+        if word == "--gate-keep" {
+            if gate_keep {
+                eprintln!("--gate-keep given twice");
+                return 2;
+            }
+            gate_keep = true;
             i += 1;
             continue;
         }
@@ -143,36 +213,79 @@ fn view(argv: &[String]) -> i32 {
         let mut limited = std::io::Read::take(std::io::stdin().lock(), 1_048_576);
         let _ = std::io::Read::read_to_string(&mut limited, &mut stdin);
         if let Ok(doc) = crate::json::parse(stdin.trim()) {
-            if let Some(cwd) = doc
+            let cwd = doc
                 .get("cwd")
                 .and_then(Value::as_str)
                 .filter(|s| !s.trim().is_empty())
-                .or_else(|| {
-                    doc.get("workspacePaths")
-                        .and_then(Value::as_array)
-                        .and_then(|a| a.first())
-                        .and_then(Value::as_str)
+                .map(std::path::PathBuf::from);
+            let ws: Vec<std::path::PathBuf> = doc
+                .get("workspacePaths")
+                .and_then(Value::as_array)
+                .map(|a| {
+                    a.iter()
+                        .filter_map(Value::as_str)
                         .filter(|s| !s.trim().is_empty())
+                        .map(std::path::PathBuf::from)
+                        .collect()
                 })
+                .unwrap_or_default();
+            if let Ok(chosen) =
+                crate::velum::root::select_workspace_root(cwd.as_deref(), &ws, false)
             {
-                let _ = std::env::set_current_dir(cwd);
+                let _ = std::env::set_current_dir(chosen);
+            } else if let Some(valid_dir) = cwd
+                .iter()
+                .chain(ws.iter())
+                .find(|p| crate::velum::root::validate_root_path(p, false).is_ok() && p.is_dir())
+            {
+                let _ = std::env::set_current_dir(valid_dir);
             }
         }
     }
-    if if_store
-        && std::env::var_os("ADSERTIO_DIR").is_none()
-        && crate::store::Store::open().is_err()
-    {
-        if wrap.as_deref() == Some("agy") {
-            println!("{{}}");
+    let parsed_args = match build_args(tool("adsertio_view"), &rest) {
+        Err(e) => {
+            eprintln!("{e}");
+            return 2;
         }
-        return 0;
-    }
-    let out = match run_tool(tool("adsertio_view"), &rest) {
-        Ok(out) => out,
-        Err(code) => return code,
+        Ok(v) => v,
     };
-    match (wrap, out) {
+    let pr = parsed_args.get("project_root").and_then(Value::as_str);
+    let allow_home = parsed_args
+        .get("allow_home_root")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    if if_store {
+        match crate::store::Store::open_if_any_at(pr, allow_home) {
+            Ok(Some(_)) => {}
+            Ok(None) => {
+                if wrap.as_deref() == Some("agy") {
+                    println!("{{}}");
+                }
+                return 0;
+            }
+            Err(e) => return finish(Err(e)),
+        }
+    }
+    let validated = match tool("adsertio_view").validate(&parsed_args) {
+        Ok(a) => a,
+        Err(e) => {
+            eprintln!("error: {e}");
+            return 1;
+        }
+    };
+    let (out, gate_passed) = if gate_keep {
+        match crate::tools::view_with_gate_keep(&validated) {
+            Ok((mut v, gate)) => {
+                let passed = gate.passed;
+                v.insert("gate_keep", gate.to_value());
+                (Ok(v), passed)
+            }
+            Err(e) => return finish(Err(e)),
+        }
+    } else {
+        ((tool("adsertio_view").run)(&validated), true)
+    };
+    let code = match (wrap, out) {
         (Some(host), Ok(v)) => match crate::hook::wrap(&host, &v.to_json()) {
             Ok(text) => {
                 println!("{text}");
@@ -181,6 +294,13 @@ fn view(argv: &[String]) -> i32 {
             Err(e) => finish(Err(e)),
         },
         (_, out) => finish(out),
+    };
+    if code != 0 {
+        code
+    } else if gate_passed {
+        0
+    } else {
+        1
     }
 }
 
@@ -347,6 +467,7 @@ pub fn parse_flags(params: &[Param], command: &str, argv: &[String]) -> Result<V
 }
 
 fn read_flag_file(flag: &str, path: &str) -> Result<String, String> {
+    crate::path_guard::validate_external_path(path, &format!("--{flag}"))?;
     let path = std::path::Path::new(path);
     let meta = std::fs::metadata(path)
         .map_err(|e| format!("--{flag}: cannot read {}: {e}", path.display()))?;

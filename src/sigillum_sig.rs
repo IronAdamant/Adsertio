@@ -27,6 +27,29 @@ pub(crate) fn verify_detached(
     signers_override: Option<&Path>,
     verifier_override: Option<&Path>,
 ) -> Evidence {
+    verify_detached_in_namespace(
+        project,
+        pointer,
+        target_rel,
+        sig_rel,
+        explicit_signers,
+        DEFAULT_NAMESPACE,
+        signers_override,
+        verifier_override,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn verify_detached_in_namespace(
+    project: &Path,
+    pointer: &str,
+    target_rel: &str,
+    sig_rel: &str,
+    explicit_signers: Option<&str>,
+    namespace: &str,
+    signers_override: Option<&Path>,
+    verifier_override: Option<&Path>,
+) -> Evidence {
     let target_path = match resolve_no_symlinks(project, target_rel) {
         Ok(p) => p,
         Err((state, msg)) => return evidence(pointer, state, msg, None),
@@ -115,6 +138,7 @@ pub(crate) fn verify_detached(
         &trust::plain_path(&sig_path),
         &signers_path,
         &verifier,
+        namespace,
     );
     if ev.state == State::Pass {
         ev.canonical_signers = true;
@@ -192,6 +216,7 @@ fn is_verify_verdict(code: Option<i32>, stderr: &str) -> bool {
     .any(|needle| lower.contains(needle))
 }
 
+#[allow(clippy::too_many_arguments)]
 fn verify_via_ssh_keygen(
     pointer: &str,
     target_rel: &str,
@@ -200,6 +225,7 @@ fn verify_via_ssh_keygen(
     sig_path: &Path,
     signers_path: &Path,
     verifier: &Path,
+    namespace: &str,
 ) -> Evidence {
     let raw = match read_capped(target_path, target_rel) {
         Ok(b) => b,
@@ -298,7 +324,7 @@ fn verify_via_ssh_keygen(
             .arg("-I")
             .arg(candidate)
             .arg("-n")
-            .arg(DEFAULT_NAMESPACE)
+            .arg(namespace)
             .arg("-s")
             .arg(sig_path)
             .stdin(Stdio::piped())

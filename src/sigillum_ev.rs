@@ -1,4 +1,4 @@
-﻿//! The Sigillum evidence adapter.
+//! The Sigillum evidence adapter.
 //!
 //! Evaluates three pointer shapes inside the project:
 //! - `sigillum:file:<manifest>@<stamp>[#strict]`: checks the manifest's own
@@ -15,6 +15,7 @@
 
 use crate::claim;
 use crate::fsx;
+use crate::path_guard::is_symlink_or_reparse;
 use crate::read::MAX_EVIDENCE_BYTES;
 use crate::selector::{self, Sigillum as Sel};
 use crate::velum::stamp::{canonicalise, hash, sha256, verify, CanonError, Scheme, Stamp};
@@ -67,6 +68,19 @@ pub fn evaluate_with(
             signers_override,
             verifier_override,
         ),
+        Sel::SpecLock { require_sig } => crate::sigillum_policy::verify_spec_lock(
+            project,
+            pointer,
+            require_sig,
+            signers_override,
+            verifier_override,
+        ),
+        Sel::Allowlist => crate::sigillum_policy::verify_allowlist(
+            project,
+            pointer,
+            signers_override,
+            verifier_override,
+        ),
     }
 }
 
@@ -86,6 +100,7 @@ pub(crate) fn evidence(
         malformed: false,
         principal,
         canonical_signers: false,
+        receipt_signed: false,
     }
 }
 
@@ -112,7 +127,7 @@ pub(crate) fn resolve_no_symlinks(project: &Path, rel: &str) -> Result<PathBuf, 
         }
         shown.push_str(seg);
         match fs::symlink_metadata(&cur) {
-            Ok(meta) if meta.file_type().is_symlink() => {
+            Ok(meta) if is_symlink_or_reparse(&meta) => {
                 return Err((
                     State::Unreadable,
                     format!("{shown} is a symbolic link; refusing to follow it"),
@@ -129,7 +144,7 @@ pub(crate) fn resolve_no_symlinks(project: &Path, rel: &str) -> Result<PathBuf, 
     }
     let meta = fs::symlink_metadata(&cur)
         .map_err(|e| (State::Unreadable, format!("cannot stat {rel}: {e}")))?;
-    if meta.file_type().is_symlink() {
+    if is_symlink_or_reparse(&meta) {
         return Err((
             State::Unreadable,
             format!("{rel} is a symbolic link; refusing to follow it"),
@@ -458,15 +473,14 @@ fn walk_strict(
         } else {
             format!("{rel}/{name}")
         };
-        let ft = entry
-            .file_type()
-            .map_err(|e| format!("cannot stat {child}: {e}"))?;
-        if ft.is_symlink() {
+        let meta =
+            fs::symlink_metadata(entry.path()).map_err(|e| format!("cannot stat {child}: {e}"))?;
+        if is_symlink_or_reparse(&meta) {
             return Err(format!(
                 "{child} is a symbolic link; strict manifest refuses symlinks"
             ));
         }
-        if ft.is_dir() {
+        if meta.is_dir() {
             walk_strict(
                 &entry.path(),
                 &child,
@@ -475,7 +489,7 @@ fn walk_strict(
                 skip_adsertio,
                 unlisted,
             )?;
-        } else if ft.is_file() && child != manifest_rel && !listed.contains(child.as_str()) {
+        } else if meta.is_file() && child != manifest_rel && !listed.contains(child.as_str()) {
             unlisted.push(child);
         }
     }

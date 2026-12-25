@@ -7,18 +7,21 @@ use crate::{store::Store, VERSION};
 pub const HELP: &str = r#"adsertio: one verified-or-unverified view per claim
 
 USAGE
-  adsertio init                       create .adsertio/ in this folder
+  adsertio init [--project-root DIR]  create .adsertio/ in this folder
   adsertio claim --claims JSON | --claims-file PATH    several claims at once (preferred)
-  adsertio claim --summary S [--evidence tool:path[#selector]]... [--author A] [--body B] [--id I] [--tags T]... [--severity p0|p1|p2] [--finding-state open|resolved|partial|regressed|disproven]
+  adsertio claim --summary S [--evidence tool:path[#selector]]... [--author A] [--body B] [--id I] [--tags T]... [--severity p0|p1|p2] [--finding-state open|resolved|partial|regressed|disproven] [--source TAG] [--project-root DIR]
   adsertio attach --items JSON | --items-file PATH     several claims at once
-  adsertio attach --id I [--evidence tool:path[#selector]]... [--finding-state S]
-  adsertio ingest-report --file PATH [--author A] [--json]
-  adsertio view [--id I] [--verdict verified|refuted|unverified] [--states S]... [--compact] [--staged] [--limit N] [--offset N] [--after CURSOR] [--wrap cursor|claude-subagent|agy] [--if-store]
-  adsertio ls [--limit N] [--offset N]
+  adsertio attach --id I [--evidence tool:path[#selector]]... [--finding-state S] [--project-root DIR]
+  adsertio defer --id I --ref ISSUE [--sig FILE] [--payload FILE] [--project-root DIR]
+                                      CLI-only: transition a p2 finding to deferred_approved
+                                      (requires interactive TTY or detached Sigillum sig with principal != author)
+  adsertio ingest-report --file PATH [--author A] [--project-root DIR] [--json]
+  adsertio view [--id I] [--verdict verified|refuted|unverified] [--states S]... [--compact] [--staged] [--gate-keep] [--verbose] [--project-root DIR] [--limit N] [--offset N] [--after CURSOR] [--wrap cursor|claude-subagent|agy] [--if-store]
+  adsertio ls [--limit N] [--offset N] [--verbose] [--project-root DIR]
   adsertio guide
-  adsertio check                      read every claim; fail on any damage
-  adsertio ready [--json]             one line: is the store usable (exit 0 either way)
-  adsertio doctor [--fix]             diagnose the store, git and the evidence stores
+  adsertio check [--project-root DIR] read every claim; fail on any damage
+  adsertio ready [--json] [--project-root DIR]         5-state health readiness line
+  adsertio doctor [--fix] [--verbose] [--project-root DIR]
   adsertio hook [--host claude|cursor|agy|generic]    print a session-start hook to paste
   adsertio mcp                        start the stdio MCP server (same as adsertio-mcp)
   adsertio --version
@@ -33,9 +36,8 @@ claim: [{"summary":"...","evidence":["chisel:.chisel/store#test:t1"]}].
 quoting JSON differs between cmd, PowerShell and Git Bash, write the array to
 a file and pass --claims-file or --items-file.
 
-Evidence tools: trammel, chisel, probatio, relatum, sigillum, attestation. Output is JSON; the exit code is 1 on
-any error, 2 on a usage error (an unknown command or flag, a repeated flag, a
-missing or bad value). doctor exits 1 when a check fails."#;
+Evidence tools: trammel, chisel, probatio, relatum, sigillum, attestation, proof-cite, praxis, certum, limes, bilanx. Output is JSON; the exit code is 1 on
+any error (or --gate-keep block), 2 on a usage error. doctor exits 1 when a check fails."#;
 
 /// `ingest-report --file PATH [--author AGENT] [--json]`: turn `verified:`
 /// lines in a report into claims, checking verifiable pointers now and leaving
@@ -43,12 +45,14 @@ missing or bad value). doctor exits 1 when a check fails."#;
 pub fn ingest_report(argv: &[String]) -> i32 {
     let mut file: Option<String> = None;
     let mut author: Option<String> = None;
+    let mut project_root: Option<String> = None;
+    let mut allow_home_root = false;
     let mut json = false;
     let mut i = 0;
     while i < argv.len() {
         let word = &argv[i];
         let Some(rest) = word.strip_prefix("--") else {
-            eprintln!("unexpected argument \"{word}\". usage: adsertio ingest-report --file PATH [--author AGENT] [--json]");
+            eprintln!("unexpected argument \"{word}\". usage: adsertio ingest-report --file PATH [--author AGENT] [--project-root DIR] [--json]");
             return 2;
         };
         if rest == "json" {
@@ -57,6 +61,11 @@ pub fn ingest_report(argv: &[String]) -> i32 {
                 return 2;
             }
             json = true;
+            i += 1;
+            continue;
+        }
+        if rest == "allow-home-root" {
+            allow_home_root = true;
             i += 1;
             continue;
         }
@@ -89,9 +98,10 @@ pub fn ingest_report(argv: &[String]) -> i32 {
         let target = match name {
             "file" => &mut file,
             "author" => &mut author,
+            "project-root" => &mut project_root,
             _ => {
                 eprintln!(
-                    "unknown flag --{name} for ingest-report; flags: --file, --author, --json"
+                    "unknown flag --{name} for ingest-report; flags: --file, --author, --project-root, --allow-home-root, --json"
                 );
                 return 2;
             }
@@ -125,7 +135,13 @@ pub fn ingest_report(argv: &[String]) -> i32 {
         eprintln!("missing required flag --file. usage: adsertio ingest-report --file PATH [--author AGENT] [--json]");
         return 2;
     };
-    match crate::ingest::ingest_file(&file, author.as_deref()) {
+    match crate::ingest::ingest_file_with(
+        &file,
+        author.as_deref(),
+        true,
+        project_root.as_deref(),
+        allow_home_root,
+    ) {
         Ok(res) => {
             if json {
                 println!("{}", res.to_value().to_json());
@@ -141,44 +157,97 @@ pub fn ingest_report(argv: &[String]) -> i32 {
     }
 }
 
-/// `ready [--json]`: one line saying whether the store is usable. Exit 0
-/// whatever the answer; 2 for a usage error. Reads claim files only, never
-/// the evidence, so it answers at once.
+/// `ready [--json] [--project-root DIR] [--allow-home-root]`: one line saying
+/// whether the store is usable, reporting unambiguous 5-state `health`
+/// (`velum::health::HealthState`).
 pub fn ready(argv: &[String]) -> i32 {
-    let json = match argv {
-        [] => false,
-        [flag] if flag == "--json" => true,
-        _ => {
-            eprintln!("usage: adsertio ready [--json]");
-            return 2;
+    let mut json = false;
+    let mut project_root: Option<String> = None;
+    let mut allow_home_root = false;
+    let mut i = 0;
+    while i < argv.len() {
+        match argv[i].as_str() {
+            "--json" => json = true,
+            "--allow-home-root" => allow_home_root = true,
+            "--project-root" => {
+                i += 1;
+                let Some(val) = argv.get(i) else {
+                    eprintln!(
+                        "usage: adsertio ready [--json] [--project-root DIR] [--allow-home-root]"
+                    );
+                    return 2;
+                };
+                project_root = Some(val.clone());
+            }
+            other if other.starts_with("--project-root=") => {
+                project_root = Some(other["--project-root=".len()..].to_string());
+            }
+            _ => {
+                eprintln!(
+                    "usage: adsertio ready [--json] [--project-root DIR] [--allow-home-root]"
+                );
+                return 2;
+            }
         }
-    };
+        i += 1;
+    }
     let (signers_file, signers_state) = crate::trust::inspect_user_signers();
     let signers_state_str = signers_state.as_ready_str();
     let verifier = crate::trust::system_ssh_keygen();
     let mut project_hint = std::env::current_dir().ok();
-    let (state, ok, mut summary) = match Store::open_if_any() {
-        Err(e) => ("damaged", false, e),
-        Ok(None) => (
-            "missing",
-            true,
-            "no store; the first adsertio_claim creates it".to_string(),
-        ),
+    let root_refused;
+    let (state, health, ok, mut summary) = match Store::open_if_any_at(
+        project_root.as_deref(),
+        allow_home_root,
+    ) {
+        Err(e) => {
+            root_refused = project_root.is_some()
+                || e.contains("refusing home directory")
+                || e.contains("refusing filesystem root")
+                || e.contains("unsafe path rejected");
+            (
+                "damaged",
+                crate::velum::health::HealthState::Error,
+                false,
+                e,
+            )
+        }
+        Ok(None) => {
+            root_refused = false;
+            (
+                "missing",
+                crate::velum::health::HealthState::ReadyEmpty,
+                true,
+                "no store; the first adsertio_claim creates it".to_string(),
+            )
+        }
         Ok(Some(store)) => {
+            root_refused = false;
             project_hint = Some(store.project.clone());
-            match crate::claim::load_all(&store) {
-                Err(e) => ("damaged", false, crate::fsx::clip(&e, 150)),
-                Ok(claims) if claims.is_empty() => ("empty", true, "no claims yet".to_string()),
+            match crate::claim::load_all_strict(&store, true) {
+                Err(e) => (
+                    "damaged",
+                    crate::velum::health::HealthState::Error,
+                    false,
+                    crate::fsx::clip(&e, 150),
+                ),
+                Ok(claims) if claims.is_empty() => (
+                    "empty",
+                    crate::velum::health::HealthState::ReadyEmpty,
+                    true,
+                    "no claims yet".to_string(),
+                ),
                 Ok(claims) => {
                     let bare = claims.iter().filter(|c| c.evidence.is_empty()).count();
                     (
-                        "ready",
-                        true,
-                        format!(
-                            "{} claims, {bare} with no evidence yet (open); adsertio_view gives verdicts",
-                            claims.len()
-                        ),
-                    )
+                            "ready",
+                            crate::velum::health::HealthState::Ready,
+                            true,
+                            format!(
+                                "{} claims, {bare} with no evidence yet (open); adsertio_view gives verdicts",
+                                claims.len()
+                            ),
+                        )
                 }
             }
         }
@@ -190,12 +259,19 @@ pub fn ready(argv: &[String]) -> i32 {
     if let Some(note) = &legacy_signers_note {
         summary.push_str(&format!("; {note}"));
     }
-    let fix = if ok { None } else { Some("adsertio doctor") };
+    let fix = if ok {
+        None
+    } else if root_refused {
+        Some("Pass a repository directory to --project-root (or --allow-home-root)")
+    } else {
+        Some("adsertio doctor")
+    };
     if json {
         let mut fields = vec![
             ("tool", Value::str("adsertio")),
             ("version", Value::str(VERSION)),
             ("ready", Value::Bool(ok)),
+            ("health", Value::str(health.as_str())),
             ("state", Value::str(state)),
             ("summary", Value::str(summary)),
             (
@@ -231,5 +307,9 @@ pub fn ready(argv: &[String]) -> i32 {
             println!("fix: {f}");
         }
     }
-    0
+    if ok {
+        0
+    } else {
+        1
+    }
 }

@@ -383,6 +383,12 @@ pub fn project_file(root: &Path, rel: &str) -> Result<PathBuf, String> {
     if rel.is_empty() || rel.contains('\0') {
         return Err("path is empty or contains a NUL byte".to_string());
     }
+    if rel.contains(':') || crate::velum::root::has_ntfs_ads(Path::new(rel)) {
+        return Err(format!(
+            "path \"{}\" contains ':' (NTFS alternate data stream not allowed)",
+            clip(rel, 80)
+        ));
+    }
     let p = Path::new(rel);
     if p.is_absolute()
         || p.components().any(|c| {

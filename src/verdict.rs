@@ -75,6 +75,10 @@ pub struct Evidence {
     /// user's shared signers file (no per-project `@<signers>` override and no
     /// symlinks).
     pub canonical_signers: bool,
+    /// True only when a passive JSON receipt file itself was cryptographically
+    /// signed via a sibling detached `<receipt>.sig` verified against the
+    /// account's canonical `allowed_signers` file.
+    pub receipt_signed: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -128,16 +132,17 @@ pub fn read_evidence_with(
         malformed: false,
         principal: None,
         canonical_signers: false,
+        receipt_signed: false,
     };
     if let Err(e) = claim::valid_pointer(pointer) {
         return mk(State::Unreadable, e);
     }
     let (tool, path, _) = crate::selector::split(pointer);
     if tool == "trammel" {
-        return crate::trammel::evaluate(project, pointer);
+        return crate::trammel::evaluate_with(project, pointer, signers, verifier);
     }
     if tool == "chisel" {
-        return crate::chisel::evaluate(project, pointer);
+        return crate::chisel::evaluate_with(project, pointer, signers, verifier);
     }
     if tool == "probatio" {
         return crate::probatio::evaluate(project, pointer);
@@ -149,7 +154,24 @@ pub fn read_evidence_with(
         return crate::sigillum_ev::evaluate_with(project, pointer, signers, verifier);
     }
     if tool == "attestation" {
-        return crate::attestation::evaluate(project, pointer);
+        return crate::attestation::evaluate_with(project, pointer, signers, verifier);
+    }
+    if tool == "proof-cite" {
+        return crate::passive_receipts::evaluate_proof_cite_with(
+            project, pointer, signers, verifier,
+        );
+    }
+    if tool == "praxis" {
+        return crate::host_oracle::evaluate_praxis_with(project, pointer, signers, verifier);
+    }
+    if tool == "certum" {
+        return crate::suite_receipts::evaluate_certum_with(project, pointer, signers, verifier);
+    }
+    if tool == "limes" {
+        return crate::suite_receipts::evaluate_limes_with(project, pointer, signers, verifier);
+    }
+    if tool == "bilanx" {
+        return crate::suite_receipts::evaluate_bilanx_with(project, pointer, signers, verifier);
     }
     let file = match fsx::project_file(project, path) {
         Ok(f) => f,
@@ -229,7 +251,15 @@ pub fn has_disproof_authority(claim: &Claim, evidence: &[Evidence]) -> bool {
                             | crate::selector::Trammel::Plan(_))
                     )
             }
-            "probatio" => !ev.provenance.is_empty() && !ev.untracked_provenance,
+            "probatio" => {
+                !ev.provenance.is_empty()
+                    && !ev.untracked_provenance
+                    && !ev.malformed
+                    && ev
+                        .provenance
+                        .iter()
+                        .all(|p| p.commit.is_some() && p.tree.is_some())
+            }
             "sigillum" => {
                 ev.canonical_signers
                     && matches!(
@@ -323,6 +353,49 @@ pub fn view_with_trust(
             finding_state = Some("open".to_string());
             reason = Some(DISPROOF_REASON.to_string());
         }
+    } else if claim.finding_state.as_deref() == Some("deferred_approved") {
+        let base_ok = !claim.drifted
+            && !claim.is_blocking_finding()
+            && claim.source.as_deref() != Some("smuggled_coordinator_prompt")
+            && claim.is_p2_finding()
+            && claim
+                .deferral_ref
+                .as_deref()
+                .is_some_and(|r| !r.trim().is_empty());
+        if !base_ok {
+            verdict = Verdict::Refuted;
+            finding_state = Some("open".to_string());
+            reason = Some(
+                "deferred_approved requires an undrifted p2 finding with deferral_ref and verified deferral_authority set via CLI `adsertio defer`"
+                    .to_string(),
+            );
+        } else {
+            match claim.deferral_authority.as_deref() {
+                Some("sigillum_sig") => {
+                    if let Err(err) =
+                        crate::defer::verify_sigillum_deferral(project, claim, signers, verifier)
+                    {
+                        verdict = Verdict::Refuted;
+                        finding_state = Some("open".to_string());
+                        reason = Some(err);
+                    }
+                }
+                Some("interactive_tty") => {
+                    if verdict == Verdict::Verified {
+                        verdict = Verdict::Unverified;
+                    }
+                    reason = Some(
+                        "interactive_tty deferral has no cryptographic signature on disk; use `adsertio defer --sig --payload` to clear --gate-keep"
+                            .to_string(),
+                    );
+                }
+                _ => {
+                    verdict = Verdict::Refuted;
+                    finding_state = Some("open".to_string());
+                    reason = Some("deferred_approved requires deferral_authority".to_string());
+                }
+            }
+        }
     } else if claim.is_finding() {
         match claim.finding_state.as_deref() {
             Some("regressed") => {
@@ -357,6 +430,18 @@ impl View {
         }
         if let Some(fs) = &self.finding_state {
             fields.push(("finding_state", Value::str(fs)));
+        }
+        if let Some(src) = &claim.source {
+            fields.push(("source", Value::str(src)));
+        }
+        if let Some(dref) = &claim.deferral_ref {
+            fields.push(("deferral_ref", Value::str(dref)));
+        }
+        if let Some(dauth) = &claim.deferral_authority {
+            fields.push(("deferral_authority", Value::str(dauth)));
+        }
+        if let Some(dproof) = &claim.deferral_proof {
+            fields.push(("deferral_proof", Value::str(dproof)));
         }
         if let Some(reason) = &self.reason {
             fields.push(("reason", Value::str(reason)));

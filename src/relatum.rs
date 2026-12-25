@@ -55,6 +55,7 @@ fn evidence(pointer: &str, state: State, detail: impl Into<String>) -> Evidence 
         malformed: false,
         principal: None,
         canonical_signers: false,
+        receipt_signed: false,
     }
 }
 
