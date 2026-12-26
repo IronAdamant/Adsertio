@@ -31,6 +31,9 @@ pub struct Located {
 
 const TRAMMEL_VAR: &str = "TRAMMEL_DB_PATH";
 const CHISEL_VAR: &str = "CHISEL_STORAGE_DIR";
+const CERTUM_VAR: &str = "CERTUM_CACHE_DIR";
+const LIMES_VAR: &str = "LIMES_CACHE_DIR";
+const BILANX_VAR: &str = "BILANX_STORE_DIR";
 
 fn env_dir(var: &str) -> Option<PathBuf> {
     match std::env::var_os(var) {
@@ -99,6 +102,43 @@ pub fn chisel_with(var: Option<&Path>, project: &Path, rel: &str) -> Located {
         },
         _ => inside(project, rel),
     }
+}
+
+pub fn certum(project: &Path, rel: &str) -> Located {
+    external_dir_with(env_dir(CERTUM_VAR).as_deref(), CERTUM_VAR, ".certum/", project, rel)
+}
+
+pub fn limes(project: &Path, rel: &str) -> Located {
+    external_dir_with(env_dir(LIMES_VAR).as_deref(), LIMES_VAR, ".limes/", project, rel)
+}
+
+pub fn bilanx(project: &Path, rel: &str) -> Located {
+    external_dir_with(env_dir(BILANX_VAR).as_deref(), BILANX_VAR, ".bilanx/", project, rel)
+}
+
+fn external_dir_with(
+    var_val: Option<&Path>,
+    var_name: &'static str,
+    dot_prefix: &str,
+    project: &Path,
+    rel: &str,
+) -> Located {
+    let norm = logical(rel);
+    if let (Some(value), Some(sub)) = (var_val, norm.strip_prefix(dot_prefix)) {
+        if !sub.is_empty() {
+            let ext_path = value.join(sub);
+            // Prefer externalized store when present (or when no repo-local copy exists).
+            if ext_path.exists() || !project.join(rel).exists() {
+                return Located {
+                    path: ext_path,
+                    root: value.to_path_buf(),
+                    rel: sub.to_string(),
+                    var: Some(var_name),
+                };
+            }
+        }
+    }
+    inside(project, rel)
 }
 
 fn inside(project: &Path, rel: &str) -> Located {

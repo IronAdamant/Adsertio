@@ -38,10 +38,16 @@ pub fn evaluate_certum_with(
         Ok(f) => f,
         Err(msg) => return mk_evidence(pointer, State::Unreadable, msg),
     };
-    let doc = match read::read_json(project, rel, "certum") {
+    let at = crate::home::certum(project, rel);
+    if let Err(msg) = at.validate() {
+        return mk_evidence(pointer, State::Unreadable, msg);
+    }
+    let doc = match read::read_json(&at.root, &at.rel, "certum") {
         Ok(doc) => doc,
-        Err(ReadError::Missing(msg)) => return mk_evidence(pointer, State::Missing, msg),
-        Err(ReadError::Unreadable(msg)) => return mk_evidence(pointer, State::Unreadable, msg),
+        Err(ReadError::Missing(msg)) => return mk_evidence(pointer, State::Missing, at.explain(msg)),
+        Err(ReadError::Unreadable(msg)) => {
+            return mk_evidence(pointer, State::Unreadable, at.explain(msg))
+        }
     };
     if !matches!(doc, Value::Object(_)) {
         return mk_evidence(
@@ -171,10 +177,16 @@ pub fn evaluate_limes_with(
             );
         }
     };
-    let doc = match read::read_json(project, rel, "limes") {
+    let at = crate::home::limes(project, rel);
+    if let Err(msg) = at.validate() {
+        return mk_evidence(pointer, State::Unreadable, msg);
+    }
+    let doc = match read::read_json(&at.root, &at.rel, "limes") {
         Ok(doc) => doc,
-        Err(ReadError::Missing(msg)) => return mk_evidence(pointer, State::Missing, msg),
-        Err(ReadError::Unreadable(msg)) => return mk_evidence(pointer, State::Unreadable, msg),
+        Err(ReadError::Missing(msg)) => return mk_evidence(pointer, State::Missing, at.explain(msg)),
+        Err(ReadError::Unreadable(msg)) => {
+            return mk_evidence(pointer, State::Unreadable, at.explain(msg))
+        }
     };
     if !matches!(doc, Value::Object(_)) {
         return mk_evidence(
@@ -321,10 +333,16 @@ pub fn evaluate_bilanx_with(
         Ok(n) => n,
         Err(msg) => return mk_evidence(pointer, State::Unreadable, msg),
     };
-    let doc = match read::read_json(project, rel, "bilanx") {
+    let at = crate::home::bilanx(project, rel);
+    if let Err(msg) = at.validate() {
+        return mk_evidence(pointer, State::Unreadable, msg);
+    }
+    let doc = match read::read_json(&at.root, &at.rel, "bilanx") {
         Ok(doc) => doc,
-        Err(ReadError::Missing(msg)) => return mk_evidence(pointer, State::Missing, msg),
-        Err(ReadError::Unreadable(msg)) => return mk_evidence(pointer, State::Unreadable, msg),
+        Err(ReadError::Missing(msg)) => return mk_evidence(pointer, State::Missing, at.explain(msg)),
+        Err(ReadError::Unreadable(msg)) => {
+            return mk_evidence(pointer, State::Unreadable, at.explain(msg))
+        }
     };
     if !matches!(doc, Value::Object(_)) {
         return mk_evidence(
