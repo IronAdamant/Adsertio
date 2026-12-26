@@ -105,15 +105,33 @@ pub fn chisel_with(var: Option<&Path>, project: &Path, rel: &str) -> Located {
 }
 
 pub fn certum(project: &Path, rel: &str) -> Located {
-    external_dir_with(env_dir(CERTUM_VAR).as_deref(), CERTUM_VAR, ".certum/", project, rel)
+    external_dir_with(
+        env_dir(CERTUM_VAR).as_deref(),
+        CERTUM_VAR,
+        ".certum/",
+        project,
+        rel,
+    )
 }
 
 pub fn limes(project: &Path, rel: &str) -> Located {
-    external_dir_with(env_dir(LIMES_VAR).as_deref(), LIMES_VAR, ".limes/", project, rel)
+    external_dir_with(
+        env_dir(LIMES_VAR).as_deref(),
+        LIMES_VAR,
+        ".limes/",
+        project,
+        rel,
+    )
 }
 
 pub fn bilanx(project: &Path, rel: &str) -> Located {
-    external_dir_with(env_dir(BILANX_VAR).as_deref(), BILANX_VAR, ".bilanx/", project, rel)
+    external_dir_with(
+        env_dir(BILANX_VAR).as_deref(),
+        BILANX_VAR,
+        ".bilanx/",
+        project,
+        rel,
+    )
 }
 
 fn external_dir_with(

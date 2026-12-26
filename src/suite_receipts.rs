@@ -44,7 +44,9 @@ pub fn evaluate_certum_with(
     }
     let doc = match read::read_json(&at.root, &at.rel, "certum") {
         Ok(doc) => doc,
-        Err(ReadError::Missing(msg)) => return mk_evidence(pointer, State::Missing, at.explain(msg)),
+        Err(ReadError::Missing(msg)) => {
+            return mk_evidence(pointer, State::Missing, at.explain(msg))
+        }
         Err(ReadError::Unreadable(msg)) => {
             return mk_evidence(pointer, State::Unreadable, at.explain(msg))
         }
@@ -183,7 +185,9 @@ pub fn evaluate_limes_with(
     }
     let doc = match read::read_json(&at.root, &at.rel, "limes") {
         Ok(doc) => doc,
-        Err(ReadError::Missing(msg)) => return mk_evidence(pointer, State::Missing, at.explain(msg)),
+        Err(ReadError::Missing(msg)) => {
+            return mk_evidence(pointer, State::Missing, at.explain(msg))
+        }
         Err(ReadError::Unreadable(msg)) => {
             return mk_evidence(pointer, State::Unreadable, at.explain(msg))
         }
@@ -339,7 +343,9 @@ pub fn evaluate_bilanx_with(
     }
     let doc = match read::read_json(&at.root, &at.rel, "bilanx") {
         Ok(doc) => doc,
-        Err(ReadError::Missing(msg)) => return mk_evidence(pointer, State::Missing, at.explain(msg)),
+        Err(ReadError::Missing(msg)) => {
+            return mk_evidence(pointer, State::Missing, at.explain(msg))
+        }
         Err(ReadError::Unreadable(msg)) => {
             return mk_evidence(pointer, State::Unreadable, at.explain(msg))
         }
