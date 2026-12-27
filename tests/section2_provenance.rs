@@ -182,8 +182,25 @@ fn rule5_extra_frontmatter_and_stamp_drift_and_no_read_creation() {
     );
     assert!(check_out.contains("stamped"), "{check_out}");
 
-    let (_, doc_out, _) = cli_out(&dir, &["doctor"]);
+    let (doc_code, doc_out, _) = cli_out(&dir, &["doctor"]);
+    assert_eq!(
+        doc_code, 1,
+        "doctor must exit 1 on drifted claim: {doc_out}"
+    );
     let doc = json::parse(doc_out.trim()).unwrap();
+    assert_eq!(
+        doc.get("ok").and_then(Value::as_bool),
+        Some(false),
+        "{doc_out}"
+    );
+    let doc_drifted = doc
+        .get("drifted")
+        .and_then(Value::as_array)
+        .expect("doctor drifted array");
+    assert!(
+        doc_drifted.iter().any(|v| v.as_str() == Some("stamped")),
+        "{doc_out}"
+    );
     let claims_check = doc
         .get("checks")
         .and_then(Value::as_array)
@@ -193,7 +210,14 @@ fn rule5_extra_frontmatter_and_stamp_drift_and_no_read_creation() {
         .unwrap();
     assert_eq!(
         claims_check.get("ok").and_then(Value::as_bool),
-        Some(true),
+        Some(false),
+        "{doc_out}"
+    );
+    assert!(
+        claims_check
+            .get("fix")
+            .and_then(Value::as_str)
+            .is_some_and(|f| !f.is_empty() && f.contains("adsertio check")),
         "{doc_out}"
     );
     assert!(
@@ -202,6 +226,23 @@ fn rule5_extra_frontmatter_and_stamp_drift_and_no_read_creation() {
             .and_then(Value::as_str)
             .is_some_and(|d| d.contains("unknown key reviewed_by, kept") && d.contains("drifted")),
         "{doc_out}"
+    );
+
+    let (ready_code, ready_out, _) = cli_out(&dir, &["ready", "--json"]);
+    assert_eq!(
+        ready_code, 1,
+        "ready --json must fail on drifted claim: {ready_out}"
+    );
+    let ready_doc = json::parse(ready_out.trim()).unwrap();
+    assert_eq!(
+        ready_doc.get("health").and_then(Value::as_str),
+        Some("ERROR"),
+        "{ready_out}"
+    );
+    assert_eq!(
+        ready_doc.get("ready").and_then(Value::as_bool),
+        Some(false),
+        "{ready_out}"
     );
 
     let (code, _, err) = cli_out(
@@ -226,6 +267,36 @@ fn rule5_extra_frontmatter_and_stamp_drift_and_no_read_creation() {
     let restamped = newer.seal();
     fs::write(&path, &restamped).unwrap();
     assert!(!Claim::parse("stamped", &restamped).unwrap().drifted);
+
+    // An undrifted claim carrying only an informational unknown key stays a passing warning.
+    let (_, clean_doc_out, _) = cli_out(&dir, &["doctor"]);
+    let clean_doc = json::parse(clean_doc_out.trim()).unwrap();
+    assert!(clean_doc.get("drifted").is_none(), "{clean_doc_out}");
+    let clean_claims = clean_doc
+        .get("checks")
+        .and_then(Value::as_array)
+        .unwrap()
+        .iter()
+        .find(|c| c.get("name").and_then(Value::as_str) == Some("claims"))
+        .unwrap();
+    assert_eq!(
+        clean_claims.get("ok").and_then(Value::as_bool),
+        Some(true),
+        "{clean_doc_out}"
+    );
+    assert!(
+        clean_claims
+            .get("detail")
+            .and_then(Value::as_str)
+            .is_some_and(|d| d.contains("unknown key reviewed_by, kept")),
+        "{clean_doc_out}"
+    );
+    let (clean_ready_code, clean_ready_out, _) = cli_out(&dir, &["ready", "--json"]);
+    assert_eq!(clean_ready_code, 0, "{clean_ready_out}");
+    assert!(
+        clean_ready_out.contains("\"health\":\"READY\""),
+        "{clean_ready_out}"
+    );
 
     let (code, _, err) = cli_out(
         &dir,
@@ -505,4 +576,163 @@ fn pa01_rejects_custom_signers_override_on_cli_and_mcp_write_and_read() {
                 .is_err()
         );
     }
+}
+
+/// Chaos-2 regression: tampering a claim's `summary:` without updating its
+/// `stamp:` AND planting a claim with a forged `sha256-c1:0000...` stamp MUST
+/// fail `adsertio doctor` (`ok: false`, exit 1, failing `claims` check with
+/// actionable `fix` and top-level `drifted` IDs), MCP `adsertio_doctor`, and
+/// `adsertio ready --json` (`health: "ERROR"`, exit 1).
+#[test]
+fn chaos2_tampered_summary_and_forged_stamp_fail_doctor_and_ready() {
+    let dir = git_repo("s2-chaos2-drift");
+    fs::write(dir.join("README.md"), "repo\n").unwrap();
+    git(&dir, &["add", "README.md"]);
+    git(&dir, &["commit", "-q", "-m", "init"]);
+    init(&dir);
+
+    let (code, _, err) = cli_out(
+        &dir,
+        &[
+            "claim",
+            "--id",
+            "tampered",
+            "--summary",
+            "Original verified claim",
+            "--author",
+            "main",
+        ],
+    );
+    assert_eq!(code, 0, "{err}");
+
+    // Baseline healthy store passes both doctor and ready.
+    let (code, ok_doc, _) = cli_out(&dir, &["doctor"]);
+    assert_eq!(code, 0, "clean git repo doctor should pass: {ok_doc}");
+    assert!(ok_doc.contains("\"ok\":true"), "{ok_doc}");
+    assert!(!ok_doc.contains("\"drifted\""), "{ok_doc}");
+
+    // 1. Modify `summary:` without updating `stamp:`.
+    let tampered_path = dir.join(".adsertio/claims/tampered.md");
+    let raw = fs::read_to_string(&tampered_path).unwrap();
+    fs::write(
+        &tampered_path,
+        raw.replace("Original verified claim", "Tampered summary text"),
+    )
+    .unwrap();
+
+    // 2. Add a claim carrying a forged all-zero `sha256-c1:` stamp.
+    let forged_path = dir.join(".adsertio/claims/forged.md");
+    fs::write(
+        &forged_path,
+        "---\nsummary: Claim with forged stamp\nauthor: main\ncreated: 2026-01-01T00:00:00Z\nstamp: sha256-c1:0000000000000000000000000000000000000000000000000000000000000000\n---\n",
+    )
+    .unwrap();
+
+    // CLI `adsertio doctor` must fail closed (`rc=1`, `ok: false`).
+    let (code, doc_out, _) = cli_out(&dir, &["doctor"]);
+    assert_eq!(
+        code, 1,
+        "doctor must exit 1 on tampered/forged stamps: {doc_out}"
+    );
+    let doc = json::parse(doc_out.trim()).expect("doctor json");
+    assert_eq!(
+        doc.get("ok").and_then(Value::as_bool),
+        Some(false),
+        "{doc_out}"
+    );
+    let drifted: Vec<&str> = doc
+        .get("drifted")
+        .and_then(Value::as_array)
+        .expect("top-level drifted array")
+        .iter()
+        .filter_map(Value::as_str)
+        .collect();
+    assert!(drifted.contains(&"tampered"), "{doc_out}");
+    assert!(drifted.contains(&"forged"), "{doc_out}");
+    let claims = doc
+        .get("checks")
+        .and_then(Value::as_array)
+        .unwrap()
+        .iter()
+        .find(|c| c.get("name").and_then(Value::as_str) == Some("claims"))
+        .expect("claims check");
+    assert_eq!(
+        claims.get("ok").and_then(Value::as_bool),
+        Some(false),
+        "{doc_out}"
+    );
+    let detail = claims.get("detail").and_then(Value::as_str).unwrap_or("");
+    assert!(
+        detail.contains("drifted") && detail.contains("tampered") && detail.contains("forged"),
+        "{doc_out}"
+    );
+    let fix = claims.get("fix").and_then(Value::as_str).unwrap_or("");
+    assert!(
+        fix.contains("adsertio check") && fix.contains("adsertio claim"),
+        "{doc_out}"
+    );
+
+    // MCP `adsertio_doctor` returns the same failure envelope.
+    let mcp = talk(&dir, call("adsertio_doctor", "{}", 1).as_bytes());
+    assert!(is_ok(&mcp[0]), "{}", mcp[0]);
+    let rpc = json::parse(&mcp[0]).expect("mcp rpc");
+    let text = rpc
+        .get("result")
+        .and_then(|r| r.get("content"))
+        .and_then(Value::as_array)
+        .and_then(|a| a.first())
+        .and_then(|c| c.get("text"))
+        .and_then(Value::as_str)
+        .expect("mcp text");
+    let mcp_doc = json::parse(text).expect("mcp doctor payload");
+    assert_eq!(
+        mcp_doc.get("ok").and_then(Value::as_bool),
+        Some(false),
+        "{text}"
+    );
+    let mcp_drifted: Vec<&str> = mcp_doc
+        .get("drifted")
+        .and_then(Value::as_array)
+        .expect("mcp drifted")
+        .iter()
+        .filter_map(Value::as_str)
+        .collect();
+    assert!(
+        mcp_drifted.contains(&"tampered") && mcp_drifted.contains(&"forged"),
+        "{text}"
+    );
+
+    // CLI `adsertio ready --json` must also fail closed with `health: "ERROR"`.
+    let (ready_code, ready_out, _) = cli_out(&dir, &["ready", "--json"]);
+    assert_eq!(
+        ready_code, 1,
+        "ready --json must exit 1 on drifted claims: {ready_out}"
+    );
+    let ready = json::parse(ready_out.trim()).expect("ready json");
+    assert_eq!(
+        ready.get("ready").and_then(Value::as_bool),
+        Some(false),
+        "{ready_out}"
+    );
+    assert_eq!(
+        ready.get("health").and_then(Value::as_str),
+        Some("ERROR"),
+        "{ready_out}"
+    );
+    assert_eq!(
+        ready.get("state").and_then(Value::as_str),
+        Some("damaged"),
+        "{ready_out}"
+    );
+    let ready_drifted: Vec<&str> = ready
+        .get("drifted")
+        .and_then(Value::as_array)
+        .expect("ready drifted")
+        .iter()
+        .filter_map(Value::as_str)
+        .collect();
+    assert!(
+        ready_drifted.contains(&"tampered") && ready_drifted.contains(&"forged"),
+        "{ready_out}"
+    );
 }

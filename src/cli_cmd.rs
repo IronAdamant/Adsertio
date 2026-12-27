@@ -196,6 +196,7 @@ pub fn ready(argv: &[String]) -> i32 {
     let verifier = crate::trust::system_ssh_keygen();
     let mut project_hint = std::env::current_dir().ok();
     let root_refused;
+    let mut drifted_claims: Vec<String> = Vec::new();
     let (state, health, ok, mut summary) = match Store::open_if_any_at(
         project_root.as_deref(),
         allow_home_root,
@@ -238,8 +239,36 @@ pub fn ready(argv: &[String]) -> i32 {
                     "no claims yet".to_string(),
                 ),
                 Ok(claims) => {
-                    let bare = claims.iter().filter(|c| c.evidence.is_empty()).count();
-                    (
+                    drifted_claims = claims
+                        .iter()
+                        .filter(|c| c.drifted)
+                        .map(|c| c.id.clone())
+                        .collect();
+                    if !drifted_claims.is_empty() {
+                        let shown: Vec<&str> =
+                            drifted_claims.iter().take(5).map(String::as_str).collect();
+                        let more = drifted_claims.len().saturating_sub(shown.len());
+                        let tail = if more > 0 {
+                            format!(" (and {more} more)")
+                        } else {
+                            String::new()
+                        };
+                        (
+                            "damaged",
+                            crate::velum::health::HealthState::Error,
+                            false,
+                            crate::fsx::clip(
+                                &format!(
+                                    "{} drifted claim(s) (stamp missing or mismatched): {}{tail}; run adsertio doctor or check",
+                                    drifted_claims.len(),
+                                    shown.join(", ")
+                                ),
+                                150,
+                            ),
+                        )
+                    } else {
+                        let bare = claims.iter().filter(|c| c.evidence.is_empty()).count();
+                        (
                             "ready",
                             crate::velum::health::HealthState::Ready,
                             true,
@@ -248,6 +277,7 @@ pub fn ready(argv: &[String]) -> i32 {
                                 claims.len()
                             ),
                         )
+                    }
                 }
             }
         }
@@ -297,6 +327,12 @@ pub fn ready(argv: &[String]) -> i32 {
                 },
             ),
         ];
+        if !drifted_claims.is_empty() {
+            fields.push((
+                "drifted",
+                Value::Array(drifted_claims.into_iter().map(Value::String).collect()),
+            ));
+        }
         if let Some(note) = legacy_signers_note {
             fields.push(("note", Value::str(note)));
         }

@@ -92,13 +92,16 @@ pub fn run_at(fix: bool, project_root: Option<&str>, allow_home_root: bool) -> V
         Some(store) => Some(store.project.clone()),
         None => validated_fallback_project(project_root, allow_home_root),
     };
+    let mut drifted: Vec<String> = Vec::new();
     if let Some(store) = &store {
         let dir = store.claims_dir();
         if fix {
             fixed = fsx::clear_abandoned(&dir);
         }
         checks.push(writable_check(&dir));
-        checks.push(claims_check(store));
+        let (claims_res, claim_drifted) = claims_check(store);
+        drifted = claim_drifted;
+        checks.push(claims_res);
         checks.push(leftovers_check(&dir, fix));
         if cfg!(windows) {
             checks.push(path_length_check(&absolute(&dir)));
@@ -117,13 +120,17 @@ pub fn run_at(fix: bool, project_root: Option<&str>, allow_home_root: bool) -> V
     }
     checks.push(binaries_check());
     let ok = checks.iter().all(|c| c.ok);
-    let mut out = vec![
-        ("ok", Value::Bool(ok)),
-        (
-            "checks",
-            Value::Array(checks.iter().map(Check::to_value).collect()),
-        ),
-    ];
+    let mut out = vec![("ok", Value::Bool(ok))];
+    if !drifted.is_empty() {
+        out.push((
+            "drifted",
+            Value::Array(drifted.into_iter().map(Value::String).collect()),
+        ));
+    }
+    out.push((
+        "checks",
+        Value::Array(checks.iter().map(Check::to_value).collect()),
+    ));
     if fix {
         out.push((
             "fixed",
@@ -223,12 +230,19 @@ fn writable_check(dir: &Path) -> Check {
     }
 }
 
-fn claims_check(store: &Store) -> Check {
+fn claims_check(store: &Store) -> (Check, Vec<String>) {
     match crate::tools::claim_problems(store, false, true) {
-        Ok(found) if found.problems.is_empty() && found.warnings.is_empty() => {
-            Check::pass("claims", format!("{} claims, none damaged", found.claims))
+        Ok(found)
+            if found.problems.is_empty()
+                && found.drifted.is_empty()
+                && found.warnings.is_empty() =>
+        {
+            (
+                Check::pass("claims", format!("{} claims, none damaged", found.claims)),
+                Vec::new(),
+            )
         }
-        Ok(found) if found.problems.is_empty() => {
+        Ok(found) if found.problems.is_empty() && found.drifted.is_empty() => {
             let shown: Vec<&str> = found.warnings.iter().take(5).map(String::as_str).collect();
             let more = found.warnings.len().saturating_sub(shown.len());
             let tail = if more > 0 {
@@ -236,14 +250,41 @@ fn claims_check(store: &Store) -> Check {
             } else {
                 String::new()
             };
-            Check::pass(
-                "claims",
-                format!(
-                    "{} claims, none damaged; {} warning(s): {}{tail}",
-                    found.claims,
-                    found.warnings.len(),
-                    shown.join("; ")
+            (
+                Check::pass(
+                    "claims",
+                    format!(
+                        "{} claims, none damaged; {} warning(s): {}{tail}",
+                        found.claims,
+                        found.warnings.len(),
+                        shown.join("; ")
+                    ),
                 ),
+                Vec::new(),
+            )
+        }
+        Ok(found) if found.problems.is_empty() => {
+            let drifted_refs: Vec<&str> = found.drifted.iter().map(String::as_str).collect();
+            let shown: Vec<&str> = found.warnings.iter().take(5).map(String::as_str).collect();
+            let more = found.warnings.len().saturating_sub(shown.len());
+            let tail = if more > 0 {
+                format!(" (and {more} more)")
+            } else {
+                String::new()
+            };
+            (
+                Check::fail(
+                    "claims",
+                    format!(
+                        "{} claims; {} drifted ({}): {}{tail}",
+                        found.claims,
+                        found.drifted.len(),
+                        clip_list(&drifted_refs),
+                        shown.join("; ")
+                    ),
+                    "Inspect drifted claims with adsertio check, then repair or recreate them via adsertio claim (Adsertio refuses to launder externally edited or unstamped claims).",
+                ),
+                found.drifted,
             )
         }
         Ok(found) => {
@@ -254,21 +295,38 @@ fn claims_check(store: &Store) -> Check {
             } else {
                 String::new()
             };
-            Check::fail(
-                "claims",
-                format!(
-                    "{} claims; {} problem(s): {}{tail}",
-                    found.claims,
-                    found.problems.len(),
-                    shown.join(" ")
+            let drift_note = if found.drifted.is_empty() {
+                String::new()
+            } else {
+                let refs: Vec<&str> = found.drifted.iter().map(String::as_str).collect();
+                format!("; {} drifted ({})", found.drifted.len(), clip_list(&refs))
+            };
+            let fix = if found.drifted.is_empty() {
+                "Repair each file named, or move it out of .adsertio/claims. Adsertio never skips a damaged claim; adsertio check lists every problem."
+            } else {
+                "Repair each damaged file named, inspect drifted claims with adsertio check, and recreate drifted claims via adsertio claim. Adsertio never skips a damaged claim or launders a drifted stamp."
+            };
+            (
+                Check::fail(
+                    "claims",
+                    format!(
+                        "{} claims; {} problem(s): {}{tail}{drift_note}",
+                        found.claims,
+                        found.problems.len(),
+                        shown.join(" ")
+                    ),
+                    fix,
                 ),
-                "Repair each file named, or move it out of .adsertio/claims. Adsertio never skips a damaged claim; adsertio check lists every problem.",
+                found.drifted,
             )
         }
-        Err(e) => Check::fail(
-            "claims",
-            e,
-            "Repair the claim file named (its frontmatter must have summary, author and created), or move it out of .adsertio/claims. Adsertio never skips or resets a damaged claim.",
+        Err(e) => (
+            Check::fail(
+                "claims",
+                e,
+                "Repair the claim file named (its frontmatter must have summary, author and created), or move it out of .adsertio/claims. Adsertio never skips or resets a damaged claim.",
+            ),
+            Vec::new(),
         ),
     }
 }
