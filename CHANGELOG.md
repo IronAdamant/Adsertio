@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- **Drifted Claim Stamp Fail-Closed, Externalized Receipts & `Velum v0.3.7` (`73767cc`, `f8d7db9`, `8767673`, `917d21a`):**
+  - Failed closed on drifted claim stamps in `src/doctor.rs` and `src/cli_cmd.rs` (covered by `tests/section2_provenance.rs`) and synced embedded 8-file `src/velum/` (`root.rs`) to **`Velum v0.3.7`** (`stamp=c04ed490...`, **296/296** tests).
+  - Resolved externalized `Bilanx`/`Certum`/`Limes` receipts (`BILANX_STORE_DIR`/`CERTUM_CACHE_DIR`/`LIMES_CACHE_DIR`) in `src/home.rs` and `src/suite_receipts.rs`, gated the Windows-only `parse_view_first` test import, and formatted `src/home.rs` and `src/suite_receipts.rs`.
 - **Combined Suite #2 & Meta-Review #2 hardening (`C2-E2E-1`, `C2-RT-2/3/5/10`, `C2-CB-1`, `MR2-S-2/3/5/6/7/8/10/14/15`, `MR2-L-9`, `Velum v0.3.6`):**
   - Externalized deferral anti-replay ledger (`src/defer_ledger.rs`) to OS-home user-local state (`%LOCALAPPDATA%\adsertio\applied-deferrals\` / `~/.local/state/adsertio/applied-deferrals/`, guarded against symlinks/NTFS reparse points, never shadowed by in-repo files, fail-closed on missing records) and wired `src/certum_unlock.rs` to verify Sigillum's OS-home external applied-unlocks ledger alongside `.sigillum/applied-unlocks.jsonl`.
   - Aligned `Certum` unlocked-receipt post-apply verification (`src/certum_before.rs`), `Limes` `scan`/`diff` receipts (`src/suite_receipts.rs`), 19-dotdir `TOOL_STATE` exclusions (`src/fresh_git.rs`), mandatory `# repo-id:` on signed git `spec-lock.manifest` (`src/sigillum_policy.rs`), and `is_symlink_or_reparse` NTFS junction checks.
